@@ -37,7 +37,7 @@ Checked against the live shops and the code on 2026-12-04.
 
 Few HA-RohlikCZ users will own a scanner, and the barcode database, teaching flow and their settings would be a large part of HA-RohlikCZ for everyone else. A separate integration also releases database updates on its own schedule. The cost is that it reaches HA-RohlikCZ only through its actions, which section 5.3 handles.
 
-- Lives in its own folder for now (`rohlik_barcode/` of the ha-barcode-scanner repository), structured so it can move to its own repository for HACS.
+- Lives in `custom_components/rohlik_barcode/` of the ha-barcode-scanner repository, installable from the Home Assistant Marketplace (formerly HACS). The Marketplace allows one integration per repository, which this is; the ESPHome firmware next to it is not installed by it.
 - `manifest.json` lists `rohlikcz` in `after_dependencies`, not `dependencies`: the integration must load even when the account is not, and report that itself. The README says HA-RohlikCZ must be installed first.
 - It never imports HA-RohlikCZ or `rohlik_api`. It reads only the `site` key of the linked HA-RohlikCZ entry, never the rest (which holds the credentials).
 
