@@ -1,0 +1,15 @@
+{
+  "domain": "rohlik_barcode",
+  "name": "Rohlík Barcode",
+  "after_dependencies": ["rohlikcz", "mobile_app", "esphome"],
+  "categories": ["productivity_information.shopping_groceries"],
+  "codeowners": ["@dvejsada"],
+  "config_flow": true,
+  "documentation": "https://github.com/dvejsada/ha-barcode-scanner",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/dvejsada/ha-barcode-scanner/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

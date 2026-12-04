@@ -1,0 +1,13 @@
+{
+  "entity": {
+    "event": {"scan": {"default": "mdi:barcode-scan"}},
+    "sensor": {"pending": {"default": "mdi:help-box-multiple-outline"}},
+    "switch": {"add_to_cart": {"default": "mdi:cart-plus", "state": {"off": "mdi:cart-off"}}}
+  },
+  "services": {
+    "process_barcode": {"service": "mdi:barcode-scan"},
+    "link": {"service": "mdi:link-variant"},
+    "block": {"service": "mdi:cancel"},
+    "unlink": {"service": "mdi:link-variant-off"}
+  }
+}
