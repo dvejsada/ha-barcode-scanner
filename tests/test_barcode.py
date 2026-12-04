@@ -9,6 +9,8 @@ import pytest
 from custom_components.rohlik_barcode.barcode import BarcodeKind, gtin_check_digit_valid, normalize
 from custom_components.rohlik_barcode.database import BUILTIN_PATH, load_builtin
 
+from .products_script import products_script
+
 SHOPS = {"cz", "de", "at", "hu", "ro"}
 
 
@@ -40,17 +42,10 @@ def test_normalize(raw: str, kind: BarcodeKind, ean: str | None) -> None:
 
 
 def test_builtin_file_is_valid() -> None:
-    """Each row: valid unrestricted EAN, known shops, integer IDs, names; no duplicates."""
-    data = json.loads(BUILTIN_PATH.read_text(encoding="utf-8"))
-    eans = [row["ean"] for row in data["products"]]
-    assert len(eans) == len(set(eans))
-    assert eans == sorted(eans)
-    for row in data["products"]:
-        assert normalize(row["ean"]).kind is BarcodeKind.EAN, row["ean"]
-        assert normalize(row["ean"]).ean == row["ean"]
-        assert gtin_check_digit_valid(row["ean"])
-        assert row["shops"] and set(row["shops"]) <= SHOPS
-        for product in row["shops"].values():
-            assert isinstance(product["id"], int) and product["id"] > 0
-            assert product["name"]
-    assert load_builtin()["cz"]["8595643813046"].id == 1462148
+    """Valid, unrestricted EANs; known shops; integer IDs; no names; canonical layout."""
+    problems = products_script.validate_builtin(products_script.load_builtin())
+    assert problems == []
+    text = BUILTIN_PATH.read_text(encoding="utf-8")
+    assert text == products_script.dump_builtin(json.loads(text))
+    assert "name" not in text
+    assert load_builtin()["cz"]["8595643813046"] == 1462148

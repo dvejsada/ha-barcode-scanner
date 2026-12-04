@@ -1,8 +1,13 @@
-"""Built-in and household barcode databases."""
+"""Built-in and household barcode databases.
+
+Only barcodes and product IDs are kept as data. Names change, so they live in
+a separate cache used for display only.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any
@@ -14,33 +19,76 @@ from homeassistant.util import dt as dt_util
 from .const import STORAGE_KEY, STORAGE_SAVE_DELAY, STORAGE_VERSION
 
 BUILTIN_PATH = Path(__file__).parent / "data" / "products.json"
+BUILTIN_VERSION = 2
 
-
-@dataclass(frozen=True, slots=True)
-class Product:
-    """A product in one shop."""
-
-    id: int
-    name: str
+# {shop: {ean: product id}}
+Builtin = dict[str, dict[str, int]]
 
 
 @dataclass(frozen=True, slots=True)
 class Lookup:
     """Result of looking an EAN up."""
 
-    product: Product | None = None
+    product_id: int | None = None
     blocked: bool = False
 
 
-def load_builtin(path: Path = BUILTIN_PATH) -> dict[str, dict[str, Product]]:
-    """Load the built-in database as {shop: {ean: Product}}. Blocking I/O."""
+@dataclass(frozen=True, slots=True)
+class Mapping:
+    """A household mapping, for sharing."""
+
+    shop: str
+    ean: str
+    product_id: int
+    shared: datetime | None
+
+
+def load_builtin(path: Path = BUILTIN_PATH) -> Builtin:
+    """Load the built-in database as {shop: {ean: product id}}. Blocking I/O."""
     with path.open(encoding="utf-8") as file:
         data = json.load(file)
-    builtin: dict[str, dict[str, Product]] = {}
+    if data.get("version") != BUILTIN_VERSION:
+        raise ValueError(f"{path.name} is not version {BUILTIN_VERSION}")
+    builtin: Builtin = {}
     for row in data["products"]:
-        for shop, entry in row["shops"].items():
-            builtin.setdefault(shop, {})[row["ean"]] = Product(int(entry["id"]), entry["name"])
+        for shop, product_id in row["shops"].items():
+            builtin.setdefault(shop, {})[row["ean"]] = int(product_id)
     return builtin
+
+
+def _migrate_v1(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 1 kept a name in each mapping; move names to the name cache."""
+    names: dict[str, dict[str, dict[str, str | None]]] = {}
+    mappings: dict[str, dict[str, dict[str, Any]]] = {}
+    now = dt_util.utcnow().isoformat()
+    for shop, by_ean in (data.get("mappings") or {}).items():
+        for ean, mapping in by_ean.items():
+            product_id = int(mapping["id"])
+            if name := mapping.get("name"):
+                names.setdefault(shop, {})[str(product_id)] = {
+                    "name": name,
+                    # Unknown age: shown until refreshed on next use.
+                    "fetched": None,
+                }
+            mappings.setdefault(shop, {})[ean] = {
+                "id": product_id,
+                "source": mapping.get("source", "teaching"),
+                "created": mapping.get("created") or now,
+                "shared": None,
+            }
+    return {**data, "mappings": mappings, "names": names}
+
+
+class HouseholdStore(Store[dict[str, Any]]):
+    """The household data, migrated from older versions."""
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        data = old_data
+        if old_major_version < 2:
+            data = _migrate_v1(data)
+        return data
 
 
 def _upgrade_pending(item: dict[str, Any]) -> dict[str, Any]:
@@ -56,14 +104,15 @@ def _upgrade_pending(item: dict[str, Any]) -> dict[str, Any]:
 
 
 class BarcodeDatabase:
-    """Household mappings, blocked barcodes and pending scans, over the built-in file."""
+    """Household mappings, blocks, names and pending scans, over the built-in file."""
 
-    def __init__(self, hass: HomeAssistant, builtin: dict[str, dict[str, Product]]) -> None:
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+    def __init__(self, hass: HomeAssistant, builtin: Builtin) -> None:
+        self._store = HouseholdStore(hass, STORAGE_VERSION, STORAGE_KEY)
         self._builtin = builtin
         self._data: dict[str, Any] = {
             "mappings": {},
             "blocked": {},
+            "names": {},
             "pending": {},
             "adding_enabled": True,
         }
@@ -74,6 +123,7 @@ class BarcodeDatabase:
             self._data = {
                 "mappings": stored.get("mappings", {}),
                 "blocked": stored.get("blocked", {}),
+                "names": stored.get("names", {}),
                 "pending": {
                     pending_id: _upgrade_pending(item)
                     for pending_id, item in stored.get("pending", {}).items()
@@ -98,6 +148,11 @@ class BarcodeDatabase:
         await self.async_flush()
 
     @property
+    def builtin(self) -> Builtin:
+        """The built-in database."""
+        return self._builtin
+
+    @property
     def adding_enabled(self) -> bool:
         """Whether scans add products to the cart (the Add to cart switch)."""
         return bool(self._data["adding_enabled"])
@@ -112,20 +167,20 @@ class BarcodeDatabase:
     def lookup(self, shop: str, ean: str) -> Lookup:
         """Look an EAN up for one shop."""
         if mapping := self._data["mappings"].get(shop, {}).get(ean):
-            return Lookup(Product(int(mapping["id"]), mapping["name"]))
+            return Lookup(int(mapping["id"]))
         if ean in self._data["blocked"].get(shop, []):
             return Lookup(blocked=True)
-        if product := self._builtin.get(shop, {}).get(ean):
-            return Lookup(product)
+        if (product_id := self._builtin.get(shop, {}).get(ean)) is not None:
+            return Lookup(product_id)
         return Lookup()
 
-    def link(self, shop: str, ean: str, product: Product, source: str) -> None:
-        """Save a household mapping (and unblock the EAN)."""
+    def link(self, shop: str, ean: str, product_id: int, source: str) -> None:
+        """Save a household mapping (and unblock the EAN). It can be shared again."""
         self._data["mappings"].setdefault(shop, {})[ean] = {
-            "id": product.id,
-            "name": product.name,
+            "id": product_id,
             "source": source,
             "created": dt_util.utcnow().isoformat(),
+            "shared": None,
         }
         self._unblock(shop, ean)
         self._save()
@@ -151,6 +206,41 @@ class BarcodeDatabase:
             blocked.remove(ean)
             return True
         return False
+
+    # Sharing
+
+    def mappings(self) -> list[Mapping]:
+        """All household mappings, sorted by shop and EAN."""
+        return [
+            Mapping(shop, ean, int(m["id"]), dt_util.parse_datetime(m.get("shared") or ""))
+            for shop in sorted(self._data["mappings"])
+            for ean, m in sorted(self._data["mappings"][shop].items())
+        ]
+
+    def mark_shared(self, items: list[Mapping], when: datetime) -> None:
+        """Record that these mappings were put in a share link."""
+        for item in items:
+            if mapping := self._data["mappings"].get(item.shop, {}).get(item.ean):
+                mapping["shared"] = when.isoformat()
+        self._save()
+
+    # Names (display only)
+
+    def name(self, shop: str, product_id: int) -> tuple[str, datetime | None] | None:
+        """Return the cached name and when it was fetched, if any."""
+        if entry := self._data["names"].get(shop, {}).get(str(product_id)):
+            return entry["name"], dt_util.parse_datetime(entry.get("fetched") or "")
+        return None
+
+    def set_name(self, shop: str, product_id: int, name: str) -> None:
+        """Cache a product's name."""
+        if not name:
+            return
+        self._data["names"].setdefault(shop, {})[str(product_id)] = {
+            "name": name,
+            "fetched": dt_util.utcnow().isoformat(),
+        }
+        self._save()
 
     # Pending scans
 

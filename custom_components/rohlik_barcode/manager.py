@@ -9,6 +9,7 @@ import logging
 import secrets
 from typing import Any
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -28,6 +29,7 @@ from .const import (
     MAX_QUANTITY,
     MAX_REPLY_LENGTH,
     MOBILE_APP_ACTION_EVENT,
+    NAME_WAIT,
     PENDING_EXPIRY,
     REASON_ACCOUNT_UNAVAILABLE,
     REASON_TIMEOUT,
@@ -41,15 +43,18 @@ from .const import (
     RESULT_UNKNOWN,
     RESULT_UNSUPPORTED,
     SCANNER_EVENT,
+    SHARE_NOTIFICATION_ID,
     SHOP_LANGUAGE,
     SIGNAL_UPDATE,
     SOURCE_ACTION,
     SOURCE_SCAN,
     SOURCE_TEACHING,
 )
-from .database import BarcodeDatabase, Product
+from .database import BarcodeDatabase
+from .names import ProductNames
 from .openfoodfacts import OpenFoodFacts
 from .rohlik import AccountUnavailable, Candidate, RohlikAccount
+from .share import ShareBatch, select
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +74,20 @@ TEXTS = {
         "linked": "Remembered, not added to the cart",
         "add_failed": "Remembered, but it could not be added to the cart",
         "add_timeout": "Remembered; adding it took too long, check the cart",
+        "share_title": "Share taught products",
+        "share_intro": (
+            "Products your household taught, ready to share with everyone: {count}. "
+            "The link opens a public GitHub issue under your GitHub account, with only "
+            "their barcodes and product numbers. Delete any line you don't want to share, "
+            "or that is a substitute rather than the exact product, then send it. "
+            "Open the link in a browser."
+        ),
+        "share_link": "Open the pre-filled issue",
+        "share_more": "More remain: {count}. Press the button again for the next batch.",
+        "share_none": (
+            "Nothing new to share: every product your household taught is in the "
+            "built-in list, or was shared in the last 60 days."
+        ),
     },
     "cs": {
         "title": "Neznámý výrobek",
@@ -82,8 +101,27 @@ TEXTS = {
         "linked": "Zapamatováno, do košíku nepřidáno",
         "add_failed": "Zapamatováno, ale do košíku se přidat nepodařilo",
         "add_timeout": "Zapamatováno; přidání trvalo příliš dlouho, zkontrolujte košík",
+        "share_title": "Sdílet naučené výrobky",
+        "share_intro": (
+            "Výrobky, které se vaše domácnost naučila, připravené ke sdílení se všemi: "
+            "{count}. Odkaz otevře veřejné hlášení (issue) na GitHubu pod vaším účtem, "
+            "jen s jejich čárovými kódy a čísly výrobků. Smažte řádky, které sdílet "
+            "nechcete nebo které jsou náhradou, ne přesně tímto výrobkem, a odešlete. "
+            "Odkaz otevřete v prohlížeči."
+        ),
+        "share_link": "Otevřít předvyplněné hlášení",
+        "share_more": "Zbývá dalších: {count}. Pro další dávku stiskněte tlačítko znovu.",
+        "share_none": (
+            "Není co sdílet: všechny výrobky, které se domácnost naučila, už jsou "
+            "ve vestavěném seznamu, nebo byly sdíleny za posledních 60 dní."
+        ),
     },
 }
+
+
+def _escape(text: str) -> str:
+    """Escape Markdown and HTML in a shop's product name."""
+    return "".join(f"\\{c}" if c in "\\`*_[]()<>#|!" else c for c in text)
 
 
 @dataclass(slots=True)
@@ -115,12 +153,14 @@ class BarcodeManager:
         database: BarcodeDatabase,
         account: RohlikAccount,
         open_food_facts: OpenFoodFacts,
+        names: ProductNames,
     ) -> None:
         self.hass = hass
         self.entry = entry
         self.database = database
         self.account = account
         self._off = open_food_facts
+        self.names = names
         # asyncio.Lock wakes waiters in order, so scans are handled one at a time, in order.
         self._lock = asyncio.Lock()
         # Latest search per pending scan; an older search finishing later is discarded.
@@ -212,19 +252,39 @@ class BarcodeManager:
         result = ScanResult(RESULT_UNKNOWN, ean, source, ean=ean, shop=shop, quantity=quantity)
         if found.blocked:
             result.result = RESULT_IGNORED
-        elif found.product is not None:
-            result.product_id = found.product.id
-            result.product_name = found.product.name or None
+        elif (product_id := found.product_id) is not None:
+            result.product_id = product_id
+            # A missing name is fetched while the product is added, never before.
+            name_task = self._start_name(shop, product_id)
             if not adding:
                 result.result = RESULT_PAUSED
-            elif (reason := await self.account.add_to_cart(found.product.id, quantity)) is None:
+            elif (reason := await self.account.add_to_cart(product_id, quantity)) is None:
                 result.result = RESULT_ADDED
             else:
                 result.result = RESULT_ADD_FAILED
                 result.reason = reason
+            result.product_name = await self._async_name(shop, product_id, name_task)
         else:
             self._start_teaching(shop, ean, quantity, adding)
         self._fire(result)
+
+    # Names
+
+    def _start_name(self, shop: str, product_id: int) -> asyncio.Task[str | None] | None:
+        """Start fetching a name that isn't cached; refresh an old one in the background."""
+        if self.names.cached(shop, product_id) is None:
+            return self.names.fetch(shop, product_id)
+        self.names.refresh_if_stale(shop, product_id)
+        return None
+
+    async def _async_name(
+        self, shop: str, product_id: int, task: asyncio.Task[str | None] | None
+    ) -> str | None:
+        """The name for a result: wait briefly for a fetch started earlier."""
+        if task is not None:
+            # Still inside the scan lock, so results keep their order: wait briefly.
+            await asyncio.wait({task}, timeout=NAME_WAIT)
+        return self.names.cached(shop, product_id)
 
     # Teaching
 
@@ -389,12 +449,17 @@ class BarcodeManager:
             return
         self.entry.async_create_task(
             self.hass,
-            self.async_resolve(pending_id, Product(int(chosen["id"]), chosen["name"]), None),
+            self.async_resolve(pending_id, int(chosen["id"]), chosen["name"], None),
             f"{DOMAIN}_resolve",
         )
 
     async def async_resolve(
-        self, pending_id: str, product: Product, add: bool | None, source: str = SOURCE_TEACHING
+        self,
+        pending_id: str,
+        product_id: int,
+        name: str | None,
+        add: bool | None,
+        source: str = SOURCE_TEACHING,
     ) -> ScanResult | None:
         """Link a pending scan's EAN to a product, and add it to the cart if due.
 
@@ -408,13 +473,15 @@ class BarcodeManager:
         self._search_generation.pop(pending_id, None)
         shop, ean = item["shop"], item["ean"]
         # Saved before anything is awaited, so a scan or reload meanwhile sees it.
-        self.database.link(shop, ean, product, source)
+        self.database.link(shop, ean, product_id, source)
+        self.names.remember(shop, product_id, name)
         self._changed()
 
         result = ScanResult(
-            RESULT_LINKED, ean, source, ean=ean, shop=shop, product_id=product.id,
-            product_name=product.name or None, quantity=item["quantity"],
+            RESULT_LINKED, ean, source, ean=ean, shop=shop, product_id=product_id,
+            quantity=item["quantity"],
         )
+        name_task = self._start_name(shop, product_id)
         if add is None:
             scanned_at = dt_util.parse_datetime(item["scanned_at"])
             add = (
@@ -424,11 +491,12 @@ class BarcodeManager:
                 and dt_util.utcnow() - scanned_at <= ADD_WINDOW
             )
         if add and self._current_shop() == shop:
-            if (reason := await self.account.add_to_cart(product.id, item["quantity"])) is None:
+            if (reason := await self.account.add_to_cart(product_id, item["quantity"])) is None:
                 result.result = RESULT_ADDED
             else:
                 result.result = RESULT_ADD_FAILED
                 result.reason = reason
+        result.product_name = await self._async_name(shop, product_id, name_task)
         self._fire(result)
         await self._async_notify_outcome(pending_id, result)
         return result
@@ -473,20 +541,22 @@ class BarcodeManager:
         if (pending_id := self.database.find_pending(shop, ean)) is not None:
             item = self.database.pending[pending_id]
             name = next(
-                (c["name"] for c in item.get("candidates", []) if int(c["id"]) == product_id), ""
+                (c["name"] for c in item.get("candidates", []) if int(c["id"]) == product_id), None
             )
-            result = await self.async_resolve(pending_id, Product(product_id, name), add, SOURCE_ACTION)
+            result = await self.async_resolve(pending_id, product_id, name, add, SOURCE_ACTION)
             if result is not None:
                 return result
 
-        self.database.link(shop, ean, Product(product_id, ""), SOURCE_ACTION)
+        self.database.link(shop, ean, product_id, SOURCE_ACTION)
         result = ScanResult(RESULT_LINKED, ean, SOURCE_ACTION, ean=ean, shop=shop, product_id=product_id)
+        name_task = self._start_name(shop, product_id)
         if add:
             if (reason := await self.account.add_to_cart(product_id, 1)) is None:
                 result.result = RESULT_ADDED
             else:
                 result.result = RESULT_ADD_FAILED
                 result.reason = reason
+        result.product_name = await self._async_name(shop, product_id, name_task)
         self._fire(result)
         return result
 
@@ -505,6 +575,74 @@ class BarcodeManager:
         """The unlink action: remove a household mapping or block."""
         ean = self.ean_or_raise(barcode)
         return self.database.unlink(self.shop_or_raise(), ean)
+
+    # Sharing
+
+    def share(
+        self,
+        *,
+        include_conflicts: bool = False,
+        include_shared: bool = False,
+        exclude: list[str] | None = None,
+    ) -> ShareBatch:
+        """Choose the next taught products to share and mark them shared."""
+        now = dt_util.utcnow()
+        excluded = {self.ean_or_raise(barcode) for barcode in exclude or []}
+        batch = select(
+            self.database.mappings(),
+            self.database.builtin,
+            now,
+            include_conflicts=include_conflicts,
+            include_shared=include_shared,
+            exclude=excluded,
+        )
+        if batch.items:
+            self.database.mark_shared(batch.items, now)
+        return batch
+
+    def share_products(self, batch: ShareBatch) -> list[dict[str, Any]]:
+        """The batch for an action response, with cached names for review."""
+        return [
+            {
+                "shop": m.shop,
+                "barcode": m.ean,
+                "product_id": m.product_id,
+                "name": self.names.cached(m.shop, m.product_id),
+            }
+            for m in batch.items
+        ]
+
+    def async_share_notification(self) -> ShareBatch:
+        """The Share button: a persistent notification with the link and the list.
+
+        Each batch gets its own notification, so the next press never replaces a
+        link that wasn't sent yet.
+        """
+        texts = self._texts()
+        batch = self.share()
+        notification_id = SHARE_NOTIFICATION_ID
+        if not batch.items:
+            message = texts["share_none"]
+        else:
+            lines = [
+                texts["share_intro"].format(count=len(batch.items)),
+                "",
+                f"[{texts['share_link']}]({batch.url})",
+                "",
+            ]
+            lines += [
+                f"- {m.shop} {m.ean} → {m.product_id}"
+                + (f": {_escape(name)}" if (name := self.names.cached(m.shop, m.product_id)) else "")
+                for m in batch.items
+            ]
+            if batch.remaining:
+                lines += ["", texts["share_more"].format(count=batch.remaining)]
+            message = "\n".join(lines)
+            notification_id = f"{SHARE_NOTIFICATION_ID}_{batch.items[0].shop}_{batch.items[0].ean}"
+        persistent_notification.async_create(
+            self.hass, message, title=texts["share_title"], notification_id=notification_id
+        )
+        return batch
 
     # Notifications
 

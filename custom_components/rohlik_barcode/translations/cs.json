@@ -45,6 +45,11 @@
     }
   },
   "entity": {
+    "button": {
+      "share": {
+        "name": "Sdílet naučené výrobky"
+      }
+    },
     "event": {
       "scan": {
         "name": "Sken",
@@ -131,6 +136,24 @@
         "barcode": {
           "name": "Kód",
           "description": "EAN nebo UPC."
+        }
+      }
+    },
+    "share": {
+      "name": "Sdílet naučené výrobky",
+      "description": "Připraví odkaz na předvyplněné hlášení na GitHubu, které sdílí výrobky naučené vaší domácností se všemi, do vestavěného seznamu. Odkaz obsahuje jen kódy obchodů, čárové kódy a čísla výrobků; nic se neodešle, dokud hlášení neodešlete.",
+      "fields": {
+        "include_conflicts": {
+          "name": "Včetně rozporů",
+          "description": "Sdílet i čárové kódy, které vestavěný seznam přiřazuje jinému výrobku. Nechte vypnuté u záměrných náhrad."
+        },
+        "include_shared": {
+          "name": "Včetně sdílených",
+          "description": "Sdílet i výrobky, které už byly v odkazu dříve."
+        },
+        "exclude": {
+          "name": "Vynechat",
+          "description": "Čárové kódy, které se nemají sdílet."
         }
       }
     }

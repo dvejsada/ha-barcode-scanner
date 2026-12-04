@@ -1,0 +1,102 @@
+name: Products accept
+
+# When a maintainer adds `accepted` to a checked "Add products" issue, writes
+# the accepted lines into products.json on a branch `products/issue-<n>` and
+# comments a link to open the pull request, so all CI runs on it as usual.
+#
+# This job can write to the repository, so it installs and runs nothing but
+# git and the standard-library script, and uses no third-party actions.
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  accept:
+    if: >-
+      github.event.label.name == 'accepted'
+      && contains(github.event.issue.labels.*.name, 'products')
+      && github.event.issue.state == 'open'
+    # At job level, so skipped runs (other labels) don't join the group, and apart
+    # from the check's group: the body is compared with the check's hash anyway.
+    concurrency:
+      group: products-accept-${{ github.event.issue.number }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.event.issue.number }}
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git init -q repo
+          cd repo
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c http.extraheader="$auth" fetch -q --depth 1 origin "$BASE"
+          git checkout -q FETCH_HEAD
+
+      - name: Get the check
+        id: checked
+        # Only the bot's own comment counts: anyone can comment on the issue.
+        run: |
+          comment=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- products-check -->"))) | .id' | tail -n 1)
+          : > "$RUNNER_TEMP/checked.md"
+          if [ -n "$comment" ]; then
+            # One read, so the text and its time belong together.
+            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment" > "$RUNNER_TEMP/comment.json"
+            jq -r '.body' "$RUNNER_TEMP/comment.json" > "$RUNNER_TEMP/checked.md"
+            echo "at=$(jq -r '.updated_at' "$RUNNER_TEMP/comment.json")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply
+        id: apply
+        working-directory: repo
+        env:
+          CHECKED_AT: ${{ steps.checked.outputs.at }}
+        run: |
+          set +e
+          python3 scripts/products.py apply \
+            --checked-comment "$RUNNER_TEMP/checked.md" \
+            --pr-body "$RUNNER_TEMP/pr-body.md" \
+            --message "$RUNNER_TEMP/message.md" \
+            ${CHECKED_AT:+--checked-at "$CHECKED_AT"}
+          status=$?
+          set -e
+          if [ "$status" -eq 3 ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -F body=@"$RUNNER_TEMP/message.md" >/dev/null
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$ISSUE/labels/accepted" >/dev/null 2>&1 || true
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Push the branch
+        if: steps.apply.outputs.applied
+        working-directory: repo
+        run: |
+          branch="products/issue-$ISSUE"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -q -c "$branch"
+          git add custom_components/rohlik_barcode/data/products.json
+          { echo "Add products from #$ISSUE"; echo; cat "$RUNNER_TEMP/pr-body.md"; } > "$RUNNER_TEMP/commit.txt"
+          git commit -q -F "$RUNNER_TEMP/commit.txt"
+          git -c http.extraheader="$auth" push -q --force origin "$branch"
+          {
+            echo "The accepted lines are on the branch \`$branch\`."
+            echo
+            echo "[Open the pull request](https://github.com/$GITHUB_REPOSITORY/compare/$BASE...$branch?expand=1), paste the description below, and merge once CI passes."
+            echo
+            echo "<details><summary>Pull request description</summary>"
+            echo
+            cat "$RUNNER_TEMP/pr-body.md"
+            echo
+            echo "</details>"
+          } > "$RUNNER_TEMP/done.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -F body=@"$RUNNER_TEMP/done.md" >/dev/null

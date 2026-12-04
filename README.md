@@ -118,12 +118,15 @@ A notification answered more than 15 minutes after the scan remembers the produc
 
 The integration starts with a small built-in list of products (Rohlík.cz only, for now). What your household teaches it is stored in Home Assistant and takes priority over the built-in list. It is kept when you remove the integration; to use another Rohlík account, choose **Reconfigure** on the integration instead. Products taught for one shop don't carry over to another.
 
+Only barcodes and product numbers are stored. To show product names, the integration asks the shop's public product page for a product's name when it doesn't know it yet, and again after 30 days. That request sends only the product number, without your account or cookies, but from your home's IP address.
+
 #### Entities
 
 | Entity | |
 |---|---|
 | **Scan** (event) | Fires for every scan; the event type is the result (below). |
 | **Pending products** (sensor) | Unknown products waiting to be taught, with the suggested products in the `pending` attribute. |
+| **Share taught products** (button) | Prepares a pre-filled GitHub issue that shares what your household taught with everyone. See [Sharing products](#sharing-products). |
 | **Add to cart** (switch) | Turn off to stop adding to the cart. Unknown products are still taught, and only remembered. |
 
 #### Results
@@ -148,6 +151,7 @@ The **Scan** entity's history is recorded like any other entity's, so it is a lo
 | `rohlik_barcode.link` | Remember a barcode as a product ID: the number in the product's address on the shop's website (`…/1462148-miil-maslo-82`). Set `add_to_cart` to also add it. |
 | `rohlik_barcode.block` | Ignore a barcode from now on, e.g. a product the shop doesn't sell. |
 | `rohlik_barcode.unlink` | Forget the household's link or block for a barcode. |
+| `rohlik_barcode.share` | Like the **Share taught products** button, but returns the link and the list. `include_conflicts` also shares barcodes the built-in list maps to another product; `exclude` leaves barcodes out. |
 
 ### Feedback examples
 
@@ -199,15 +203,26 @@ automation:
             - delay: 0.2
 ```
 
-### Contributing products
+### Sharing products
 
-The built-in list is `custom_components/rohlik_barcode/data/products.json`. One row per barcode, with the product number and name for each shop:
+Products your household teaches can be added to the built-in list, so everyone gets them:
+
+1. Press **Share taught products** (on the Rohlík Barcode device). A notification lists the products to share and a link.
+2. Open the link in a browser. It opens a GitHub issue with one line per product, `<shop> <barcode> <product number>`, already filled in. Only these go into it: no names, account or Home Assistant data. Delete any line you don't want to share, or that is a substitute rather than the exact product, and send it from your GitHub account. **The issue is public**, so anyone can see which products you shared.
+3. A bot checks that each product number exists in its shop and comments with the product names and links.
+4. A maintainer accepts it, and the products ship in the next release.
+
+Products whose barcode the built-in list maps to another product are left out, because a household often maps a barcode to a substitute on purpose; the `rohlik_barcode.share` action can include them. Each press gives the next products, in a notification of its own; products already shared aren't offered again for 60 days (`include_shared` on the action offers them again).
+
+You can also fill in the [Add products form](https://github.com/dvejsada/ha-barcode-scanner/issues/new?template=add-products.yml) by hand, with the product number from the product's address on the shop's website. To report a wrong built-in product, use the same form with `-` instead of a product number: `cz 8595643813046 -`.
+
+The built-in list is `custom_components/rohlik_barcode/data/products.json`: one row per barcode, with a product number for each shop, and no names:
 
 ```json
-{"ean": "8595643813046", "shops": {"cz": {"id": 1462148, "name": "Miil Máslo 82%"}}}
+{"ean": "8595643813046", "shops": {"cz": 1462148}}
 ```
 
-Pull requests adding products are welcome; keep the list sorted by barcode. Your household's own mappings are in `.storage/rohlik_barcode` of your configuration. Note that a public pull request shows what your household buys.
+Maintainers: see [CONTRIBUTING.md](CONTRIBUTING.md) for how issues are accepted.
 
 ### Development
 
@@ -215,3 +230,5 @@ Pull requests adding products are welcome; keep the list sorted by barcode. Your
 pip install -r requirements_test.txt
 pytest
 ```
+
+`scripts/products.py` checks and applies "Add products" issues for the GitHub workflows. It uses only the Python standard library.

@@ -149,8 +149,8 @@ async def test_shop_change_drops_pending_scan(
     await _tap(hass, f"RHB_{pid}_S", reply_text="a")
     await _tap(hass, f"RHB_{pid}_111")
     database = hass.data[DOMAIN]
-    assert database.lookup("cz", UNKNOWN_EAN).product is None
-    assert database.lookup("de", UNKNOWN_EAN).product is None
+    assert database.lookup("cz", UNKNOWN_EAN).product_id is None
+    assert database.lookup("de", UNKNOWN_EAN).product_id is None
     assert hass.states.get(PENDING).state == "0"
     assert phone[-1]["message"] == "clear_notification"
     assert rohlik.searches == []
@@ -276,4 +276,4 @@ async def test_reconfigure_links_another_account(
 
     await scan(hass, UNKNOWN_EAN)  # linked for cz only
     assert (results[-1]["result"], results[-1]["shop"]) == ("unknown", "de")
-    assert hass.data[DOMAIN].lookup("cz", UNKNOWN_EAN).product is not None
+    assert hass.data[DOMAIN].lookup("cz", UNKNOWN_EAN).product_id is not None

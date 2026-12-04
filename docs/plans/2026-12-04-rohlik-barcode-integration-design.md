@@ -195,6 +195,8 @@ One config entry (`single_config_entry`).
 
 ## 9. Built-in database maintenance
 
+> Superseded by `2026-12-04-rohlik-barcode-contributions-design.md`: names are no longer stored, and contributions come in through a pre-filled issue, a check workflow and a maintainer's label.
+
 - Contributions arrive as pull requests to `data/products.json`. Exporting a household's mappings is manual: copy them from `.storage/rohlik_barcode` (the Pending sensor's attributes are not recorded, so its history has nothing to copy). A public pull request reveals what a household buys, which the README says.
 - A test validates the file: check digits, integer IDs, known shop codes, no duplicate EANs.
 - Later: CI checks each contributed (shop, ID) against the shop's product cards and its name against the EAN's Open Food Facts name.

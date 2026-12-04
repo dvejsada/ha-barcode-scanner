@@ -70,18 +70,43 @@ MAX_REPLY_LENGTH: Final = 100
 # Open Food Facts: product name language for each shop.
 SHOP_LANGUAGE: Final = {"cz": "cs", "de": "de", "at": "de", "hu": "hu", "ro": "ro"}
 OFF_URL: Final = "https://world.openfoodfacts.org/api/v2/product/{ean}.json"
-OFF_USER_AGENT: Final = (
-    "HomeAssistant-RohlikBarcode/0.1 (https://github.com/dvejsada/ha-barcode-scanner)"
-)
+REPOSITORY_URL: Final = "https://github.com/dvejsada/ha-barcode-scanner"
+USER_AGENT: Final = f"HomeAssistant-RohlikBarcode/0.2 (+{REPOSITORY_URL})"
+OFF_USER_AGENT: Final = USER_AGENT
 OFF_TIMEOUT: Final = 5
 OFF_CACHE_HIT: Final = timedelta(days=7)
 OFF_CACHE_MISS: Final = timedelta(hours=1)
 
 STORAGE_KEY: Final = DOMAIN
-STORAGE_VERSION: Final = 1
+STORAGE_VERSION: Final = 2
 STORAGE_SAVE_DELAY: Final = 5
 
 ISSUE_ACCOUNT_MISSING: Final = "account_missing"
+
+# Product names, for display only: read from the shop's public product page.
+SHOP_DOMAINS: Final = {
+    "cz": "www.rohlik.cz",
+    "de": "www.knuspr.de",
+    "at": "www.gurkerl.at",
+    "hu": "www.kifli.hu",
+    "ro": "www.sezamo.ro",
+}
+NAME_URL: Final = "https://{domain}/api/v1/products/{product_id}"
+NAME_TIMEOUT: Final = 3
+# After the add returns, a scan waits at most this long for a name not cached yet.
+NAME_WAIT: Final = 1
+NAME_MAX_AGE: Final = timedelta(days=30)
+NAME_BACKOFF: Final = timedelta(minutes=10)
+NAME_BREAKER_FAILURES: Final = 5
+NAME_BREAKER_PAUSE: Final = timedelta(hours=1)
+
+# Sharing taught products (a pre-filled GitHub issue).
+SHARE_ISSUE_URL: Final = f"{REPOSITORY_URL}/issues/new"
+SHARE_TEMPLATE: Final = "add-products.yml"
+SHARE_FIELD: Final = "products"
+SHARE_MAX_LINES: Final = 100
+SHARE_AGAIN_AFTER: Final = timedelta(days=60)
+SHARE_NOTIFICATION_ID: Final = f"{DOMAIN}_share"
 
 # Dispatcher signal: entities refresh when the state of the manager changes.
 SIGNAL_UPDATE: Final = f"{DOMAIN}_update"
