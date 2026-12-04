@@ -1,6 +1,6 @@
 # Rohlík Barcode: sharing taught products with everyone
 
-Date: 2026-12-04. Status: plan, before review. Extends `2026-12-04-rohlik-barcode-integration-design.md` (§4.2, §9).
+Date: 2026-12-04. Status: final plan, revised after review. Extends `2026-12-04-rohlik-barcode-integration-design.md` (§4.2, §9).
 
 ## 1. Goal
 
@@ -13,149 +13,234 @@ Non-goals:
 
 ## 2. Decisions
 
-1. **Only barcodes and product IDs are shared and stored. Names are not.** Names change, and an EAN plus a product ID is all a mapping needs. Display names come from a cache, filled from Rohlík (§5).
-2. **The only automatic check is that the product ID exists in that shop.** Name matching (e.g. against Open Food Facts) is not reliable enough to accept or reject on.
-3. **The user sends; a maintainer accepts.** The integration only prepares a pre-filled GitHub issue. The user reviews it and submits it with their own account. Nothing reaches the built-in list without a maintainer's decision.
+1. **Only barcodes and product IDs are shared and stored. Names are not.** Names change, and an EAN plus a product ID is all a mapping needs. Names are fetched for display only (§5, §6.3) and never decide anything.
+2. **The only automatic check is that the product ID exists in that shop.**
+3. **The user sends; a maintainer accepts.** The integration only prepares a pre-filled GitHub issue, which the user can edit and submits with their own account. Nothing reaches the built-in list without a maintainer's decision.
 
 ## 3. Verified facts
 
-1. **A product ID can be checked without logging in.** `GET https://<shop domain>/api/v1/products/<id>` returns 200 with JSON (`id`, `name`, `archived`, …) for an existing product, and 404 for an unknown ID. Checked on 2026-12-04 for `www.rohlik.cz` (1462148: 200; 999999999: 404) and `www.knuspr.de` (13534: 200).
-   - The bulk endpoint `/api/v1/products/card?products=<id>&products=<id>…` returns only the cards that exist (`[]` for none). It has no `archived` flag.
-2. **Shop domains** come from rohlik-api's shop list: cz `www.rohlik.cz`, de `www.knuspr.de`, at `www.gurkerl.at`, hu `www.kifli.hu`, ro `www.sezamo.ro`.
-3. **A pre-filled issue link works:** `https://github.com/<owner>/<repo>/issues/new?template=<file>&<field id>=<value>` fills issue-form fields.
-   - The length limit is not verified: about 8,000 characters is commonly cited. The 100-line cap keeps a link near 3,500 characters, about the size of the release link generated for v0.1.0.
-   - One product line, `cz 8595643813046 1462148`, is about 30 characters encoded.
-4. **Per GitHub's documentation (not tested here), pull requests opened by a workflow using `GITHUB_TOKEN` don't trigger other workflows,** so the Tests workflow won't run on them by itself. A workflow can also only open pull requests if the repository setting "Allow GitHub Actions to create and approve pull requests" is on.
-5. **Not verified:** whether Rohlík answers requests from GitHub's runners, which may be blocked as datacenter traffic. §6.4 covers the case where it doesn't.
+Checked on 2026-12-04 with anonymous GETs.
 
-## 4. Data format
+1. **`GET https://<shop domain>/api/v1/products/<id>`:**
+   - Returns 200 with JSON (`id`, `name`, `archived`, …) for an existing product.
+   - Returns 404 for an unknown ID, and 400 for a non-numeric one.
+   - IDs are per shop: Rohlík.cz's 1462148 is 404 on knuspr.de and gurkerl.at.
+2. **Cloudflare blocks the default `Python-urllib` User-Agent** (403, error 1010). A User-Agent naming the project, Home Assistant's aiohttp one, and python-requests all get 200. Every request must set a User-Agent.
+3. **Shop domains** come from rohlik-api's shop list: cz `www.rohlik.cz`, de `www.knuspr.de`, at `www.gurkerl.at`, hu `www.kifli.hu`, ro `www.sezamo.ro`.
+4. **Pre-filled issue forms:** `https://github.com/<owner>/<repo>/issues/new?template=<file>&<field id>=<value>` fills a form field by its `id`. This is per GitHub's documentation and not tested yet.
+   - Newlines are encoded as `%0A`. Checkboxes are left for the user to tick.
+   - Keep links under about 4,000 characters: a sign-in redirect re-encodes the URL, which grows it. 100 lines is about 3,500.
+   - GitHub's mobile app may drop the pre-fill, so the notification says to open the link in a browser.
+5. **From GitHub's documentation, not tested here:**
+   - Pull requests opened with `GITHUB_TOKEN` trigger no workflows.
+   - Workflows can only open pull requests if the repository setting "Allow GitHub Actions to create and approve pull requests" is on.
+   - Labels added with `GITHUB_TOKEN` don't trigger `labeled` workflows.
+   - On a personal repository, only collaborators can add labels.
 
-`custom_components/rohlik_barcode/data/products.json` drops names:
+## 4. Data format and migration
+
+**Built-in list:** `custom_components/rohlik_barcode/data/products.json` drops names:
 
 ```json
 {"version": 2, "products": [{"ean": "8595643813046", "shops": {"cz": 1462148}}]}
 ```
 
 - One row per EAN, sorted by EAN, with an integer product ID per shop.
-- The 15 existing rows are converted, and their names dropped.
-- `load_builtin` accepts only version 2. The file ships with the integration, so there is no old format to read.
-- **Household mappings** in `.storage/rohlik_barcode` also stop storing names: `{"id": 1462148, "source": "teaching", "created": "…", "shared": null}`.
-  - Store version 2.
-  - Migration: stored names seed the name cache (§5), then are removed.
-  - `shared` is new (§6.1).
+- The 15 existing rows are converted.
+- `load_builtin` accepts only version 2. The file ships with the integration.
+
+**Household data** in `.storage/rohlik_barcode` moves to Store version 2:
+
+- **Mappings:** `{"id": 1462148, "source": "teaching", "created": "…", "shared": null}`.
+- **Names:** a new top-level `names` key: `{"cz": {"1462148": {"name": "…", "fetched": "…"}}}`.
+- **The Store class** is a subclass with `_async_migrate_func`, because a plain `Store` raises on a version mismatch. Migration 1 → 2:
+  - moves non-empty mapping names into `names` (`async_link` stored `""`);
+  - drops `name` from mappings;
+  - sets `shared: null`;
+  - keeps pending scans as they are. Their candidates keep names on purpose: they are a short-lived list shown on the phone.
+- **`async_load`** adds `names` to the keys it rebuilds; otherwise it would be dropped silently.
+- **`link()`** writes `shared: null`, so a re-linked barcode can be shared again.
+- **Release as 0.2.0.** The release notes say a downgrade to 0.1.x can't read the data.
+- **Tests that change:**
+  - `test_barcode.py` asserts names;
+  - the v1 storage fixtures in `test_regressions.py` and `test_regressions_2.py` become migration tests;
+  - `Product.name` uses move to the name cache.
 
 ## 5. Names in the integration
 
-Names are needed for:
-- the result event's `product_name` (used in TTS and notifications);
-- the outcome notification;
-- the Pending products sensor.
+Names are used for the result event's `product_name`, the outcome notification, the Pending products sensor and the share notification (§6.1).
 
-A **name cache** keyed by (shop, product ID) is stored in the same Store, entries `{"name": "…", "fetched": "…"}`.
+**Sources:**
+- search candidates at teaching time (no request);
+- otherwise the public product endpoint (§3.1), requested by the integration:
+  - its **own aiohttp session with a `DummyCookieJar`**, so no cookies link the requests;
+  - a User-Agent naming the project;
+  - a 3 s timeout;
+  - only the product ID is sent.
 
-**Filled from:**
-- search candidates at teaching time (no extra request);
-- otherwise, the public product endpoint (§3.1), asked by the integration directly with Home Assistant's shared HTTP client:
-  - anonymous, a 3 s timeout;
-  - the domain from the shop code (§3.2);
-  - a User-Agent naming the project.
+HA-RohlikCZ uses its own session, so no account cookie is involved.
 
-**When:**
-- **Known product, name not cached:** the name is fetched **after** the add, and the result fires when it arrives or the timeout ends (`product_name` is `None` then). The add is never delayed by it.
-- **Cached name older than 30 days:** refreshed in the background after the scan. The scan uses the old name.
-- **Fetch fails:** the result is not affected. A failure is not cached, and the next scan tries again.
+**Timing:**
+- **A known product with no cached name:** the fetch starts **together with** `add_to_cart`, which itself waits for HA-RohlikCZ's account refresh. Once the add returns, the scan waits at most 1 s more for the name, still inside the scan lock so results keep their order.
+  - The add is never delayed.
+  - Following scans wait at most that 1 s, and only on a cache miss.
+- **Cached name older than 30 days:** refreshed with `entry.async_create_background_task` after the scan.
+- **Failures:**
+  - not cached in the Store;
+  - an in-memory back-off of 10 minutes per product;
+  - after 5 failures in a row, a breaker stops all name requests for 1 hour.
+- **`product_name`:** the cached name, even when stale. `None` if there is none; the outcome notification already falls back to `#<id>`.
 
-This is the integration's first direct request to Rohlík. It sends only a product ID, with no account data.
+The README states that the integration sends product IDs to Rohlík from the household's IP address, without an account, to show names.
 
 ## 6. Sharing
 
 ### 6.1 In the integration
 
-- **A Share taught products button** (button entity), and the action `rohlik_barcode.share` (response: `url`, `count`, `remaining`).
-- **Selected:** household mappings, in every shop, that are not shared yet (`shared` is `null`) and whose (shop, EAN) is missing from the built-in list or has a different ID there.
-  - Blocked barcodes are never shared.
-  - The action's `include_shared: true` also takes mappings shared before.
-- **The link:** the pre-filled issue (§6.2), with lines `<shop> <ean> <id>`.
-  - At most 100 lines per link. `remaining` says how many are left for another press.
-  - Nothing else from the household is in it: no names, dates, account or Home Assistant data.
-- **Pressing the button:**
-  - creates a persistent notification: "N products are ready to share. The link opens a public GitHub issue with their barcodes and product numbers, which you can check before sending. Anyone can see what you share."
-  - marks those mappings `shared` with the current time. There is no way to know whether the issue was actually sent; `include_shared` covers resending.
-- **Nothing to share:** the button creates a notification saying so, and the action returns `count: 0`.
+**A Share taught products button,** and the action `rohlik_barcode.share`.
+
+- **Action fields:** `include_conflicts`, `include_shared`, `exclude` (list of barcodes).
+- **Action response:** `url`, `count`, `remaining`, `products` (shop, EAN, ID, cached name).
+
+**Selected:**
+- household mappings, in every shop, whose (shop, EAN) is **missing** from the built-in list;
+- not shared in the last 60 days.
+
+**Never selected:**
+- blocked barcodes;
+- **conflicts** (the built-in list has a different ID), unless `include_conflicts`. A household mapping is often a deliberate substitute, not a claim about the product's identity.
+
+**Batches:**
+- At most 100 lines per link. `remaining` says how many are left.
+- Pressing again within an hour returns the same batch.
+
+**The link:** the pre-filled issue (§6.2), with lines `<shop> <ean> <id>`. Nothing else from the household goes in it: no names, dates, account or Home Assistant data.
+
+**The persistent notification:**
+- lists each product with its cached name, so the user sees what they are about to publish;
+- says the issue is public under their GitHub account;
+- says lines can be deleted in the issue before sending;
+- says to open the link in a browser.
+
+**Marking shared:** pressing the button marks the batch `shared` with the time. Whether the issue was sent can't be known. Rows still missing from the built-in list are offered again after 60 days.
+
+**Nothing to share:** a notification says so, and the action returns `count: 0`.
 
 ### 6.2 Issue form
 
-`.github/ISSUE_TEMPLATE/add-products.yml`, label `products`:
+`.github/ISSUE_TEMPLATE/add-products.yml`. The `products` label must exist in the repository, or the form applies no label.
 
-- **`products`** (textarea, required): one `<shop> <ean> <id>` per line.
-- **A required checkbox:** "Each barcode is exactly this product (same size and variant), not a similar one."
+- **`products`** (textarea, `render: text`, required). One line each:
+  - `<shop> <ean> <id>` to add;
+  - `<shop> <ean> -` to remove a wrong row.
+- **A required checkbox:** "Each barcode is exactly this product (same size and variant), not a substitute."
 - **A required checkbox:** "I understand this issue is public."
 
-The form can also be filled in by hand, with the product ID taken from the shop's product URL.
+The form can also be filled in by hand, with the ID from the shop's product URL. That's the way to report a wrong built-in row.
 
 ### 6.3 Checking workflow
 
-`.github/workflows/products.yml`, on `issues: [opened, edited]` for issues labelled `products`:
+`.github/workflows/products-check.yml`:
+- on `issues: [opened, edited]`, only for issues labelled `products`;
+- `permissions: issues: write, contents: read`;
+- `concurrency: products-${{ github.event.issue.number }}` with cancel-in-progress.
 
-1. Parse the `products` field. The script reads the issue body from the event file, never from an expression inside `run:`.
-2. Per line:
-   - Format: shop is one of cz/de/at/hu/ro; EAN normalises with the integration's own rules (check digit, restricted prefixes); ID is a positive integer.
-   - Against `products.json` on the default branch:
-     - **new:** the (shop, EAN) isn't there;
-     - **already there:** same ID;
-     - **conflict:** a different ID.
-   - **ID exists:** `GET /api/v1/products/<id>` on the shop's domain, at most 2 requests a second. Results:
-     - 200 → `ok`, or `archived` if `archived` is true;
+**Steps:**
+1. **Read the issue body from the event file,** never from an expression inside `run:`.
+2. **Remove labels:** on every edit, `accepted` and `products-valid` are removed first.
+3. **Parse the `products` field.**
+   - Each line must match `^(cz|de|at|hu|ro) (\d{8,14}) (\d{1,10}|-)$`.
+   - More than 100 lines rejects the whole issue before any request.
+   - A duplicate (shop, EAN) within the issue is rejected.
+4. **Per line:**
+   - **The EAN** normalises with the integration's rules. `barcode.py` is loaded **by file path** (`importlib.util.spec_from_file_location`), because importing the package would import Home Assistant.
+   - **Against `products.json` on the default branch:**
+     - add: **new**, **already there** (same ID), or **conflict** (different ID);
+     - remove: **remove** (the row exists) or **nothing to remove**.
+   - **The ID:** `GET /api/v1/products/<id>` on the shop's domain, with the project's User-Agent, at most 2 requests a second. Results:
+     - 200 → `ok`, or `archived` if `archived` is true, with the current Rohlík name, shown and not stored;
      - 404 → `not found`;
+     - 403 → `blocked`;
      - anything else → `unchecked`.
-3. **One bot comment,** updated on each edit, with a table: line, result, and a link to the product page. Labels:
-   - `products-valid` if every line is new or already there, and ok or archived;
-   - `products-invalid` otherwise.
-4. **Script:** stdlib Python in `scripts/products.py`. It reuses `barcode.py` by import, so the rules can't drift.
 
-Permissions: `issues: write`, `contents: read`.
+     Removals are not looked up.
+5. **One bot comment,** replaced on each run:
+   - a table of line number, shop, EAN, ID, result, current name, and a link to the product page;
+   - only validated tokens are echoed, and bad lines by number only, so no markdown or mentions are injected;
+   - a **SHA-256 of the normalised lines.**
+6. **Label** `products-valid` if every line is new/already there/remove, and ok or archived; otherwise `products-invalid`.
+
+**The script:** stdlib Python in `scripts/products.py`, run by `actions/setup-python` with no dependencies installed.
 
 ### 6.4 Accepting
 
-**The maintainer adds the label `accepted`.** Only people with triage rights can add labels. This triggers `issues: [labeled]`:
+`.github/workflows/products-accept.yml`, on `issues: [labeled]`:
 
-1. Re-run the check.
-2. Write the new rows into `products.json`:
-   - lines that are **new** and **ok**;
-   - **archived** lines only if the maintainer also added `include-archived`;
-   - **conflict** lines only if the maintainer also added `replace`, which takes the issue's ID.
-3. Run the repository's tests in the same job (§3.4: they won't run on the pull request by themselves).
-4. Open a pull request "Add N products from #<issue>" with "Closes #<issue>".
+- **The job runs only if `github.event.label.name == 'accepted'`.** Only collaborators can add it.
+- **Modifier labels must be added before `accepted`:**
+  - `replace`: conflict lines take the issue's ID;
+  - `include-archived`: archived lines are added;
+  - `trust-unchecked`: blocked or unchecked lines are added, after checking by hand.
+- **`permissions: contents: write, issues: write`.** Actions pinned by commit SHA. No dependencies installed and no tests run in this job.
 
-`unchecked` lines are added only with the label `trust-unchecked`. That's for the case where Rohlík blocks GitHub's runners and the maintainer checked by hand.
+**Steps:**
+1. Re-parse and re-check, and compare the hash with the latest bot comment's. **If they differ, stop and comment:** the issue changed after the check.
+2. Apply the accepted lines to `products.json`:
+   - new and ok rows;
+   - modifier-allowed rows;
+   - removals, which delete that shop's ID and the row when no shop is left.
 
-Permissions: `contents: write`, `pull-requests: write`, `issues: write`. The repository setting from §3.4 must be on.
+   Keep the file sorted.
+3. **Push the branch `products/issue-<n>`,** and comment a link to `compare/main...products/issue-<n>?expand=1`. The maintainer opens the pull request.
+   - All CI runs on it as on any pull request: tests, hassfest, Marketplace validation.
+   - No repository setting is needed.
 
-**The maintainer merges the pull request,** and the next release ships the rows. Merging closes the issue.
+The pull request body template repeats the table with product links, so the reviewer sees names next to the numbers.
 
-### 6.5 Abuse and mistakes
+**Merging** and "Closes #n" close the issue. The next release ships the rows.
 
-- **Spam issues** cost only a comment each. Nothing reaches `main` without a maintainer.
-- **A wrong but existing product ID** passes the automatic check. The protections are the exactness checkbox and the maintainer's review: the comment links each product page, so the maintainer can open a few.
-- **A wrong row in a release:** a household fixes it for itself with `link` or `block` (household data wins over the built-in list), and a correction issue with the right ID shows as a conflict.
+### 6.5 Keeping the list right
+
+- **Spam issues** cost only a comment each. Nothing reaches `main` without a maintainer opening and merging a pull request.
+- **A wrong but existing ID** passes the automatic check. The protections are the exactness checkbox, conflicts being excluded by default, and the maintainer seeing each current name in the comment and pull request.
+- **Bad rows:**
+  - a household overrides one at once with `link` or `block`;
+  - anyone can request removal or correction with the same form (`-` or a conflict line);
+  - an unlinked household mapping falls back to the built-in row, which is why removal exists.
+- **Weekly check:** `.github/workflows/products-recheck.yml` checks every built-in ID (rate-limited, read-only) and opens or updates one issue listing rows that are now 404 or archived.
 
 ## 7. Documentation
 
-- README, "Contributing products": the button, what is shared and that it is public, the form for manual entries, and how review works.
-- The design doc's §9 points here.
+- README, "Contributing products":
+  - the button;
+  - what is shared and that it's public;
+  - the form, including removals;
+  - review and labels;
+  - the direct name requests to Rohlík.
+- `CONTRIBUTING` notes for maintainers: the labels, their order, and creating the `products` label.
+- The integration design's §9 points here.
+- The 0.2.0 release notes cover the format change and that a downgrade can't read the data.
 
 ## 8. Testing
 
-- Unit tests for `scripts/products.py`: parsing, normalisation, the new/already-there/conflict cases, the HTTP results (mocked), and that the issue body is never evaluated.
-- Integration tests for:
-  - share selection (unshared, differing, blocked excluded, the 100-line cap, marking `shared`);
-  - the link format;
-  - the name cache (filled from candidates; fetched after the add; the timeout; the 30-day refresh; failures not cached);
-  - Store migration v1 → v2.
+- **`scripts/products.py`** unit tests (mocked HTTP):
+  - parsing (regex, 100-line cap, duplicates, removals);
+  - normalisation via the file-path import;
+  - the new/already there/conflict/remove cases;
+  - 200, archived, 404, 403 and errors;
+  - hash stability;
+  - echo safety (markdown and mentions in a bad line are not echoed).
+- **Integration tests:**
+  - share selection: missing only, conflicts opt-in, blocked excluded, 60-day re-offer, same batch within an hour, `exclude`, 100-line cap;
+  - link encoding;
+  - name cache: from candidates, fetched alongside the add, the 1 s wait, stale names on failure, back-off and breaker, background refresh;
+  - Store migration v1 → v2: names moved, empty names skipped, `shared` set;
+  - `link()` resetting `shared`.
+- **The first real issue** is a manual end-to-end test. It also shows whether Rohlík answers GitHub's runners.
 
-## 9. Open questions for review
+## 9. Resolved questions
 
-1. Is marking `shared` when the link is created (without knowing whether the issue was sent) right, or should every press offer everything not yet built in?
-2. Should `archived` products be accepted at all? A product can come back to stock under the same ID.
-3. Are the 3 s name fetch after the add, and a result fired without a name on timeout, acceptable for TTS feedback?
-4. Is one `<shop> <ean> <id>` textarea robust enough, or should the issue carry a JSON block?
+1. **`shared` marker:** a timestamp; rows still missing are re-offered after 60 days, and the same batch returns within an hour.
+2. **Archived products:** accepted only with `include-archived`.
+3. **Name fetch:** acceptable as revised in §5. It runs alongside the add, with at most 1 s of extra wait.
+4. **Format:** lines with a strict regex, not JSON.
