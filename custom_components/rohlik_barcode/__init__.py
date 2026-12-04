@@ -11,11 +11,12 @@ from homeassistant.helpers.typing import ConfigType
 from .const import DOMAIN, ISSUE_ACCOUNT_MISSING
 from .database import BarcodeDatabase, load_builtin
 from .manager import BarcodeManager
+from .names import ProductNames
 from .openfoodfacts import OpenFoodFacts
 from .rohlik import RohlikAccount
 from .services import async_register_services
 
-PLATFORMS = [Platform.EVENT, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [Platform.BUTTON, Platform.EVENT, Platform.SENSOR, Platform.SWITCH]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -39,7 +40,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntry
         hass.data[DOMAIN] = database
 
     manager = BarcodeManager(
-        hass, entry, database, RohlikAccount(hass, entry), OpenFoodFacts(hass)
+        hass,
+        entry,
+        database,
+        RohlikAccount(hass, entry),
+        OpenFoodFacts(hass),
+        ProductNames(hass, entry, database),
     )
     entry.runtime_data = manager
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

@@ -20,6 +20,9 @@ ATTR_BARCODE = "barcode"
 ATTR_QUANTITY = "quantity"
 ATTR_PRODUCT_ID = "product_id"
 ATTR_ADD_TO_CART = "add_to_cart"
+ATTR_INCLUDE_CONFLICTS = "include_conflicts"
+ATTR_INCLUDE_SHARED = "include_shared"
+ATTR_EXCLUDE = "exclude"
 
 BARCODE_SCHEMA = vol.Schema({vol.Required(ATTR_BARCODE): cv.string})
 PROCESS_SCHEMA = vol.Schema(
@@ -33,6 +36,14 @@ LINK_SCHEMA = vol.Schema(
         vol.Required(ATTR_BARCODE): cv.string,
         vol.Required(ATTR_PRODUCT_ID): vol.All(vol.Coerce(int), vol.Range(min=1)),
         vol.Optional(ATTR_ADD_TO_CART, default=False): cv.boolean,
+    }
+)
+
+SHARE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_INCLUDE_CONFLICTS, default=False): cv.boolean,
+        vol.Optional(ATTR_INCLUDE_SHARED, default=False): cv.boolean,
+        vol.Optional(ATTR_EXCLUDE, default=[]): vol.All(cv.ensure_list, [cv.string]),
     }
 )
 
@@ -64,9 +75,26 @@ def async_register_services(hass: HomeAssistant) -> None:
         if not _manager(hass).unlink(call.data[ATTR_BARCODE]):
             raise ServiceValidationError("This barcode has no household mapping or block")
 
+    async def share(call: ServiceCall) -> ServiceResponse:
+        manager = _manager(hass)
+        batch = manager.share(
+            include_conflicts=call.data[ATTR_INCLUDE_CONFLICTS],
+            include_shared=call.data[ATTR_INCLUDE_SHARED],
+            exclude=call.data[ATTR_EXCLUDE],
+        )
+        return {
+            "url": batch.url,
+            "count": len(batch.items),
+            "remaining": batch.remaining,
+            "products": manager.share_products(batch),
+        }
+
     hass.services.async_register(DOMAIN, "process_barcode", process_barcode, schema=PROCESS_SCHEMA)
     hass.services.async_register(
         DOMAIN, "link", link, schema=LINK_SCHEMA, supports_response=SupportsResponse.OPTIONAL
     )
     hass.services.async_register(DOMAIN, "block", block, schema=BARCODE_SCHEMA)
     hass.services.async_register(DOMAIN, "unlink", unlink, schema=BARCODE_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, "share", share, schema=SHARE_SCHEMA, supports_response=SupportsResponse.ONLY
+    )

@@ -1,6 +1,6 @@
 # Rohlík Barcode: sharing taught products with everyone
 
-Date: 2026-12-04. Status: final plan, revised after review. Extends `2026-12-04-rohlik-barcode-integration-design.md` (§4.2, §9).
+Date: 2026-12-04. Status: built (0.2.0), after one plan review. Extends `2026-12-04-rohlik-barcode-integration-design.md` (§4.2, §9).
 
 ## 1. Goal
 

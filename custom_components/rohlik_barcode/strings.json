@@ -45,6 +45,11 @@
     }
   },
   "entity": {
+    "button": {
+      "share": {
+        "name": "Share taught products"
+      }
+    },
     "event": {
       "scan": {
         "name": "Scan",
@@ -131,6 +136,24 @@
         "barcode": {
           "name": "Barcode",
           "description": "EAN or UPC."
+        }
+      }
+    },
+    "share": {
+      "name": "Share taught products",
+      "description": "Prepares a link to a pre-filled GitHub issue that shares products your household taught with everyone, for the built-in list. Only shop codes, barcodes and product numbers go into the link; nothing is sent until you submit the issue.",
+      "fields": {
+        "include_conflicts": {
+          "name": "Include conflicts",
+          "description": "Also share barcodes the built-in list maps to a different product. Leave off for substitutes chosen on purpose."
+        },
+        "include_shared": {
+          "name": "Include shared",
+          "description": "Also share products put in a link before."
+        },
+        "exclude": {
+          "name": "Exclude",
+          "description": "Barcodes to leave out."
         }
       }
     }

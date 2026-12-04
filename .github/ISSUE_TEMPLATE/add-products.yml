@@ -1,0 +1,33 @@
+name: Add products
+description: Add barcodes to the built-in list of Rohlík Barcode, or remove wrong ones.
+title: "Add products"
+labels: ["products"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Each line is `<shop> <barcode> <product id>` to add a product, or `<shop> <barcode> -` to remove a wrong one.
+        Shops: `cz` Rohlík.cz, `de` Knuspr.de, `at` Gurkerl.at, `hu` Kifli.hu, `ro` Sezamo.ro.
+        The product ID is the number at the start of the product's address on the shop's website,
+        e.g. `1462148` in `rohlik.cz/1462148-miil-maslo-82`.
+
+        The **Share taught products** button of the integration fills this in for you.
+        A bot checks that each product exists in its shop; a maintainer accepts the issue.
+  - type: textarea
+    id: products
+    attributes:
+      label: Products
+      description: One line each, at most 100.
+      placeholder: cz 8595643813046 1462148
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: Each barcode is exactly this product (same size and variant), not a substitute.
+          required: true
+        - label: I understand this issue is public.
+          required: true

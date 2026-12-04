@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.rohlik_barcode.const import (
     CONF_DEVICES,
@@ -27,6 +28,19 @@ from custom_components.rohlik_barcode.const import (
 BUTTER_EAN = "8595643813046"  # built-in: cz 1462148 "Miil Máslo 82%"
 BUTTER_ID = 1462148
 UNKNOWN_EAN = "4006381333931"  # valid check digit, not in the database
+
+
+BUTTER_NAME = "Miil Máslo 82%"
+
+
+@pytest.fixture(autouse=True)
+def shop_product_pages(aioclient_mock: AiohttpClientMocker) -> AiohttpClientMocker:
+    """The shop's public product pages: butter is known; other IDs are 404."""
+    aioclient_mock.get(
+        f"https://www.rohlik.cz/api/v1/products/{BUTTER_ID}",
+        json={"id": BUTTER_ID, "name": BUTTER_NAME, "archived": False},
+    )
+    return aioclient_mock
 
 
 @pytest.fixture(autouse=True)

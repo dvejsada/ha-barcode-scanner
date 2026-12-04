@@ -47,3 +47,19 @@ unlink:
       example: "8595643813046"
       selector:
         text:
+
+share:
+  fields:
+    include_conflicts:
+      default: false
+      selector:
+        boolean:
+    include_shared:
+      default: false
+      selector:
+        boolean:
+    exclude:
+      example: "8595643813046"
+      selector:
+        text:
+          multiple: true
