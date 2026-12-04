@@ -40,6 +40,8 @@ automation:
 
 Replies the scanner sends to configuration commands are not published; they are logged as `Scanner reply ...: OK` or `Scanner rejected command ...`.
 
+By default the scanner sends each code with no suffix. If you configure one, use CR and/or LF (for example `[0x21, 0x51, 0xC2, 0x00, 0x02, 0x0D, 0x0A]`); a NUL suffix is not supported, as it cannot be told apart from the scanner's command replies.
+
 Run the parser tests on any machine with a C++17 compiler:
 
 ```sh

@@ -55,6 +55,14 @@ int main() {
   expect("two codes, CRLF", "111\r\n222\r\n", {"111", "222"}, 0);
   expect("NUL suffix", bytes({'A', 'B', 'C', 0x00}), {"ABC"}, 0);
   expect("reply then barcode", bytes({0x33, 0x75, 0x02, 0x00, 0x00, '9', '8', '7'}), {"987"}, 1);
+  expect("barcode then reply", bytes({'A', 'B', 'C', '1', '2', '3', 0x33, 0x75, 0x02, 0x00, 0x00}), {"ABC123"}, 1);
+  expect("barcode, CRLF, reply", bytes({'1', '2', '3', '\r', '\n', 0x33, 0x75, 0x02, 0x00, 0x00}), {"123"}, 1);
+  expect("GS1 starting with D", "D12\x1D" "345", {"D12\x1D" "345"}, 0);
+  expect("GS1 starting with $", "$12\x1D" "345", {"$12\x1D" "345"}, 0);
+  expect("barcode ending in quote, then reply", bytes({'X', '"', 0x33, 0x75, 0x02, 0x00, 0x00}), {"X\""}, 1);
+  expect("Code 93 enable reply (PID 0x22)", bytes({0x22, 0x22, 0x40, 0x01, 0x00, 0x22, 0x61, 0x41, 0x00, 0x00}), {}, 2);
+  expect("lone 3 at end", "123", {"123"}, 0);
+  expect("5 chars starting with 3", "34567", {"34567"}, 0);
   expect("empty", "", {}, 0);
 
   std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
