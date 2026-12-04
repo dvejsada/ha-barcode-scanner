@@ -1,5 +1,50 @@
 ## Home Assistant Barcode Scanner
-ESPHome based barcode scanner for Home Assistant. No soldering or 3D printing required! Just put together, adopt in ESPHome builder using the provided .yaml file. Do not forget to also upload the custom component to esphome folder in your config/.
+ESPHome based barcode scanner for Home Assistant. No soldering or 3D printing required! Just put the two parts below together and adopt the device in the ESPHome Device Builder using the provided `esphome_barcode_scanner.yaml` file.
+
+## Installation
+
+1. Plug the Atom Lite into the Atomic QRCode2 Base.
+2. In the ESPHome Device Builder, create a device and replace its configuration with [`esphome_barcode_scanner.yaml`](esphome_barcode_scanner.yaml). Keep the `api` encryption key and `ota` password the builder generated for you.
+3. Make sure `wifi_ssid` and `wifi_password` exist in your ESPHome secrets.
+4. Install. The `uart_readline` component is downloaded from this repository automatically. If you prefer a local copy, copy `esphome/custom_components` into the `esphome` folder of your Home Assistant `config/` folder and switch `external_components` to the commented-out `local` source.
+
+## Usage
+
+Press the button on the Atom (or the **Test Manual Scan** button in Home Assistant). The scanner reads for up to 3 seconds (`scan_timeout` in `substitutions`) and stops as soon as a code is read.
+
+Each scan:
+
+- sets the **Barcode Scanner** text sensor to the code, and
+- fires the Home Assistant event `esphome.barcode_scanned` with `barcode` and `device` in its data.
+
+Use the event in automations: it fires for every scan, also when the same code is scanned twice in a row, which does not change the sensor state. It also carries the full code, while the sensor state is cut to 255 characters, the Home Assistant limit.
+
+```yaml
+automation:
+  - alias: "Barcode scanned"
+    triggers:
+      - trigger: event
+        event_type: esphome.barcode_scanned
+    actions:
+      - action: persistent_notification.create
+        data:
+          message: "Scanned {{ trigger.event.data.barcode }}"
+```
+
+### `uart_readline` options
+
+| Option         | Default | Description |
+| -------------- | ------- | ----------- |
+| `idle_timeout` | `50ms`  | A message is complete when the scanner has sent nothing for this long. |
+| `max_length`   | `1024`  | Longer messages are dropped with a warning in the log rather than split. Keep it at or below the UART `rx_buffer_size`. |
+
+Replies the scanner sends to configuration commands are not published; they are logged as `Scanner reply ...: OK` or `Scanner rejected command ...`.
+
+Run the parser tests on any machine with a C++17 compiler:
+
+```sh
+g++ -std=c++17 -Wall -Wextra -I esphome/custom_components/uart_readline tests/test_frame_parser.cpp -o test_frame_parser && ./test_frame_parser
+```
 
 ## Components
 
@@ -19,3 +64,5 @@ ESPHome based barcode scanner for Home Assistant. No soldering or 3D printing re
 
 
 [Atomic QRCode2 Base](https://docs.m5stack.com/en/atom/Atomic%20QRCode2%20Base)
+
+The scanner command reference is in the [Atomic QRCode2 Base protocol manual](https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/536/Atomic-QRCode2-Base-Protocol-EN.pdf).
