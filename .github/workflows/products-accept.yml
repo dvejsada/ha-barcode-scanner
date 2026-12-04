@@ -15,15 +15,16 @@ permissions:
   contents: write
   issues: write
 
-concurrency:
-  group: products-${{ github.event.issue.number }}
-
 jobs:
   accept:
     if: >-
       github.event.label.name == 'accepted'
       && contains(github.event.issue.labels.*.name, 'products')
       && github.event.issue.state == 'open'
+    # At job level, so skipped runs (other labels) don't join the group, and apart
+    # from the check's group: the body is compared with the check's hash anyway.
+    concurrency:
+      group: products-accept-${{ github.event.issue.number }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -40,21 +41,31 @@ jobs:
           git checkout -q FETCH_HEAD
 
       - name: Get the check
+        id: checked
         # Only the bot's own comment counts: anyone can comment on the issue.
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments?per_page=100" \
-            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- products-check -->")))] | last | .body // ""' \
-            > "$RUNNER_TEMP/checked.md"
+          comment=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- products-check -->"))) | .id' | tail -n 1)
+          : > "$RUNNER_TEMP/checked.md"
+          if [ -n "$comment" ]; then
+            # One read, so the text and its time belong together.
+            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment" > "$RUNNER_TEMP/comment.json"
+            jq -r '.body' "$RUNNER_TEMP/comment.json" > "$RUNNER_TEMP/checked.md"
+            echo "at=$(jq -r '.updated_at' "$RUNNER_TEMP/comment.json")" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Apply
         id: apply
         working-directory: repo
+        env:
+          CHECKED_AT: ${{ steps.checked.outputs.at }}
         run: |
           set +e
           python3 scripts/products.py apply \
             --checked-comment "$RUNNER_TEMP/checked.md" \
             --pr-body "$RUNNER_TEMP/pr-body.md" \
-            --message "$RUNNER_TEMP/message.md"
+            --message "$RUNNER_TEMP/message.md" \
+            ${CHECKED_AT:+--checked-at "$CHECKED_AT"}
           status=$?
           set -e
           if [ "$status" -eq 3 ]; then

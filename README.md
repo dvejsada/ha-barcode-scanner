@@ -212,7 +212,7 @@ Products your household teaches can be added to the built-in list, so everyone g
 3. A bot checks that each product number exists in its shop and comments with the product names and links.
 4. A maintainer accepts it, and the products ship in the next release.
 
-Products whose barcode the built-in list maps to another product are left out, because a household often maps a barcode to a substitute on purpose; the `rohlik_barcode.share` action can include them. Products already shared aren't offered again for 60 days.
+Products whose barcode the built-in list maps to another product are left out, because a household often maps a barcode to a substitute on purpose; the `rohlik_barcode.share` action can include them. Each press gives the next products, in a notification of its own; products already shared aren't offered again for 60 days (`include_shared` on the action offers them again).
 
 You can also fill in the [Add products form](https://github.com/dvejsada/ha-barcode-scanner/issues/new?template=add-products.yml) by hand, with the product number from the product's address on the shop's website. To report a wrong built-in product, use the same form with `-` instead of a product number: `cz 8595643813046 -`.
 

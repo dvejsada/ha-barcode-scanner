@@ -7,7 +7,7 @@
   "config_flow": true,
   "documentation": "https://github.com/dvejsada/ha-barcode-scanner",
   "integration_type": "service",
-  "iot_class": "calculated",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/dvejsada/ha-barcode-scanner/issues",
   "requirements": [],
   "single_config_entry": true,

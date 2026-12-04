@@ -7,14 +7,13 @@ name: Products check
 
 on:
   issues:
-    types: [opened, edited, labeled]
+    # A new issue from the form may send both `opened` and `labeled`; the later
+    # run cancels the earlier one (see concurrency below).
+    types: [opened, reopened, edited, labeled]
 
 permissions:
   contents: read
   issues: write
-
-concurrency:
-  group: products-${{ github.event.issue.number }}
 
 jobs:
   check:
@@ -22,6 +21,11 @@ jobs:
       contains(github.event.issue.labels.*.name, 'products')
       && (github.event.action != 'labeled' || github.event.label.name == 'products')
       && github.event.issue.state == 'open'
+    # At job level, so skipped runs (other labels) don't join the group. A newer
+    # check of the same issue replaces a running one: only the latest body counts.
+    concurrency:
+      group: products-check-${{ github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -46,8 +50,8 @@ jobs:
         env:
           LABEL: ${{ steps.check.outputs.label }}
         run: |
-          comment=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments?per_page=100" \
-            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- products-check -->")))] | last | .id // empty')
+          comment=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- products-check -->"))) | .id' | tail -n 1)
           if [ -n "$comment" ]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
           else

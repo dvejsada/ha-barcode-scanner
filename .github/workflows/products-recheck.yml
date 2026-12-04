@@ -24,11 +24,13 @@ jobs:
 
       - name: Recheck
         id: recheck
+        # Fails, leaving the issue as it is, when most products couldn't be checked.
         run: python3 scripts/products.py recheck --report "$RUNNER_TEMP/report.md"
 
       - name: Report
         env:
           PROBLEMS: ${{ steps.recheck.outputs.problems }}
+          UNCHECKED: ${{ steps.recheck.outputs.unchecked }}
         run: |
           issue=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=products-recheck&per_page=1" --jq '.[0].number // empty')
           if [ "$PROBLEMS" -gt 0 ]; then
@@ -38,7 +40,8 @@ jobs:
               gh api "repos/$GITHUB_REPOSITORY/issues" -f title="Built-in products to check" \
                 -F body=@"$RUNNER_TEMP/report.md" -f "labels[]=products-recheck" >/dev/null
             fi
-          elif [ -n "$issue" ]; then
+          elif [ -n "$issue" ] && [ "$UNCHECKED" -eq 0 ]; then
+            # Closed only when every product could be checked.
             gh api "repos/$GITHUB_REPOSITORY/issues/$issue/comments" -f body="Every built-in product is available again." >/dev/null
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$issue" -f state=closed >/dev/null
           fi

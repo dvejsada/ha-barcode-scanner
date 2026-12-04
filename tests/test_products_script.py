@@ -193,3 +193,55 @@ def test_apply_command_refuses_a_changed_issue(tmp_path: Any, monkeypatch: pytes
     )
     assert status == 3
     assert written == [str(tmp_path / "m.md")]  # products.json untouched
+
+
+def test_heading_inside_the_field_is_an_error() -> None:
+    """A `### ` line inside the field's code block doesn't end the field."""
+    report = ps.parse(body(f"cz {BUTTER} 1462148", "### oops", f"cz {NEW_EAN} 5"), builtin())
+    assert [line.number for line in report.lines] == [1, 3]
+    assert report.errors == ["Line 2 is not `<shop> <barcode> <product id>` or `<shop> <barcode> -`."]
+
+
+def _recheck(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, results: dict[int, Any]) -> tuple[int, str]:
+    monkeypatch.setattr(ps, "fetch_product", lambda shop, product_id: results.get(product_id, ok()))
+    monkeypatch.setattr(ps.time, "sleep", lambda _: None)
+    out = tmp_path / "out"
+    out.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    status = ps.main(["recheck", "--report", str(tmp_path / "report.md")])
+    return status, out.read_text()
+
+
+def test_recheck_counts_what_it_could_not_check(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The issue is closed only when everything was checked; mostly blocked fails."""
+    ids = sorted(ps.builtin_ids(ps.load_builtin()).values())
+    assert _recheck(tmp_path, monkeypatch, {}) == (0, "problems=0\nunchecked=0\n")
+    status, out = _recheck(tmp_path, monkeypatch, {ids[0]: ps.Check(ps.NOT_FOUND), ids[1]: ps.Check(ps.BLOCKED)})
+    assert (status, out) == (0, "problems=1\nunchecked=1\n")
+    assert "1 more couldn't be checked" in (tmp_path / "report.md").read_text()
+    status, out = _recheck(tmp_path, monkeypatch, {i: ps.Check(ps.BLOCKED) for i in ids})
+    assert status == 1 and f"unchecked={len(ids)}" in out
+
+
+def _apply_now(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, checked_at: str) -> int:
+    report = ps.parse(body(f"cz {NEW_EAN} 111"), builtin())
+    comment = tmp_path / "checked.md"
+    comment.write_text(ps.render_comment(report))
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"issue": {"number": 5, "labels": [{"name": "accepted"}], "body": body(f"cz {NEW_EAN} 111")}}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(ps, "_now", lambda: ps.datetime(2026, 12, 4, 12, 0, tzinfo=ps.timezone.utc))
+    monkeypatch.setattr(ps, "check_lines", lambda report: [setattr(line, "check", ok()) for line in report.lines])
+    written: list[str] = []
+    monkeypatch.setattr(ps.Path, "write_text", lambda self, text, encoding=None: written.append(str(self)))
+    return ps.main([
+        "apply", "--checked-comment", str(comment), "--pr-body", str(tmp_path / "pr.md"),
+        "--message", str(tmp_path / "m.md"), "--checked-at", checked_at,
+    ])
+
+
+def test_apply_waits_for_the_check_to_settle(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check that changed moments ago may not be what the maintainer read."""
+    assert _apply_now(tmp_path, monkeypatch, "2026-12-04T11:59:00Z") == 3
+    assert _apply_now(tmp_path, monkeypatch, "2026-12-04T11:57:00Z") == 0

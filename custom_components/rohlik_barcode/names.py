@@ -92,11 +92,15 @@ class ProductNames:
         return retry_after is None or now >= retry_after
 
     async def _async_fetch(self, shop: str, product_id: int) -> str | None:
-        name = await self._async_request(shop, product_id)
+        name, answered = await self._async_request(shop, product_id)
         key = (shop, product_id)
         if name is None:
             now = dt_util.utcnow()
             self._retry_after[key] = now + NAME_BACKOFF
+            if answered:
+                # The shop works; only this product has no name (delisted, say).
+                self._failures = 0
+                return None
             self._failures += 1
             if self._failures >= NAME_BREAKER_FAILURES:
                 _LOGGER.info("Product names can't be fetched; pausing for %s", NAME_BREAKER_PAUSE)
@@ -108,7 +112,8 @@ class ProductNames:
         self._database.set_name(shop, product_id, name)
         return name
 
-    async def _async_request(self, shop: str, product_id: int) -> str | None:
+    async def _async_request(self, shop: str, product_id: int) -> tuple[str | None, bool]:
+        """The name, and whether the shop answered properly (even without one)."""
         url = NAME_URL.format(domain=SHOP_DOMAINS[shop], product_id=product_id)
         try:
             async with (
@@ -117,11 +122,11 @@ class ProductNames:
             ):
                 if response.status != 200:
                     _LOGGER.debug("No name for %s/%s: HTTP %s", shop, product_id, response.status)
-                    return None
+                    return None, response.status in (400, 404, 410)
                 data = await response.json(content_type=None)
         except Exception as err:  # noqa: BLE001 - any failure only means "no name"
             _LOGGER.debug("No name for %s/%s: %s", shop, product_id, err or type(err).__name__)
-            return None
+            return None, False
         if not isinstance(data, dict) or not isinstance(name := data.get("name"), str):
-            return None
-        return name.strip() or None
+            return None, False
+        return name.strip() or None, True

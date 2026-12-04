@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
@@ -60,6 +61,8 @@ SHOP_DOMAINS: dict[str, str] = const.SHOP_DOMAINS
 USER_AGENT = f"RohlikBarcode-ProductCheck/1.0 (+{const.REPOSITORY_URL})"
 MAX_LINES = 100
 REQUEST_INTERVAL = 0.5  # at most 2 requests a second
+# A check this recent may have changed after the maintainer read it.
+SETTLE_TIME = timedelta(minutes=2)
 LINE_RE = re.compile(r"^(cz|de|at|hu|ro) (\d{8,14}) (\d{1,10}|-)$")
 FIELD_HEADING = "### Products"
 CONFIRMATIONS = ("exactly this product", "this issue is public")
@@ -203,16 +206,18 @@ def products_field(body: str) -> list[str] | None:
         start = next(i for i, line in enumerate(lines) if line.strip() == FIELD_HEADING)
     except StopIteration:
         return None
+    # The section ends at the next heading, but not inside the code block the
+    # form renders the field in: a heading-like line there is an (invalid) line.
     section: list[str] = []
+    in_block = False
     for line in lines[start + 1 :]:
-        if line.startswith("### "):
+        if line.strip().startswith("```"):
+            in_block = not in_block
+            continue
+        if not in_block and line.startswith("### "):
             break
         section.append(line)
-    return [
-        stripped
-        for line in section
-        if (stripped := line.strip()) and not stripped.startswith("```") and stripped != "_No response_"
-    ]
+    return [stripped for line in section if (stripped := line.strip()) and stripped != "_No response_"]
 
 
 def confirmed(body: str) -> bool:
@@ -402,6 +407,10 @@ def _event() -> dict[str, Any]:
     return json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _output(**values: Any) -> None:
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8") as file:
@@ -431,6 +440,13 @@ def command_apply(args: argparse.Namespace) -> int:
         Path(args.message).write_text(
             "Not accepted: the issue changed after it was checked, or it has problems. "
             "Wait for the new check, review it, and add `accepted` again.\n",
+            encoding="utf-8",
+        )
+        return 3
+    if args.checked_at and _now() - datetime.fromisoformat(args.checked_at.replace("Z", "+00:00")) < SETTLE_TIME:
+        Path(args.message).write_text(
+            "Not accepted: the check changed moments ago, perhaps after you read it. "
+            "Review it, and add `accepted` again.\n",
             encoding="utf-8",
         )
         return 3
@@ -474,6 +490,7 @@ def command_recheck(args: argparse.Namespace) -> int:
         line.check = fetch_product(line.shop, line.product_id)
         line.number = number
     gone = [line for line in report.lines if line.check and line.check.result in (NOT_FOUND, ARCHIVED)]
+    unchecked = [line for line in report.lines if line.check and line.check.result in (BLOCKED, UNCHECKED)]
     if gone:
         text = [
             "These built-in products are gone from their shop or no longer sold. "
@@ -481,8 +498,14 @@ def command_recheck(args: argparse.Namespace) -> int:
             "",
             table(Report(lines=gone)),
         ]
+        if unchecked:
+            text += ["", f"{len(unchecked)} more couldn't be checked this time."]
         Path(args.report).write_text("\n".join(text) + "\n", encoding="utf-8")
-    _output(problems=len(gone))
+    _output(problems=len(gone), unchecked=len(unchecked))
+    if report.lines and len(unchecked) * 2 > len(report.lines):
+        # Most requests failed: the shop is blocking or down, so the result says nothing.
+        print(f"{len(unchecked)} of {len(report.lines)} products couldn't be checked.", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -496,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
     accept.add_argument("--checked-comment", required=True)
     accept.add_argument("--pr-body", required=True)
     accept.add_argument("--message", required=True)
+    accept.add_argument("--checked-at", help="when the check comment last changed (ISO 8601)")
     accept.set_defaults(func=command_apply)
     recheck = commands.add_parser("recheck")
     recheck.add_argument("--report", required=True)

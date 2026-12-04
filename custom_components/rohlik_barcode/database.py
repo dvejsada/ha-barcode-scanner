@@ -58,7 +58,7 @@ def load_builtin(path: Path = BUILTIN_PATH) -> Builtin:
 
 def _migrate_v1(data: dict[str, Any]) -> dict[str, Any]:
     """Version 1 kept a name in each mapping; move names to the name cache."""
-    names: dict[str, dict[str, dict[str, str]]] = {}
+    names: dict[str, dict[str, dict[str, str | None]]] = {}
     mappings: dict[str, dict[str, dict[str, Any]]] = {}
     now = dt_util.utcnow().isoformat()
     for shop, by_ean in (data.get("mappings") or {}).items():
@@ -67,8 +67,8 @@ def _migrate_v1(data: dict[str, Any]) -> dict[str, Any]:
             if name := mapping.get("name"):
                 names.setdefault(shop, {})[str(product_id)] = {
                     "name": name,
-                    # Unknown age: refreshed on next use.
-                    "fetched": mapping.get("created") or now,
+                    # Unknown age: shown until refreshed on next use.
+                    "fetched": None,
                 }
             mappings.setdefault(shop, {})[ean] = {
                 "id": product_id,

@@ -16,7 +16,6 @@ from .const import (
     SHARE_FIELD,
     SHARE_ISSUE_URL,
     SHARE_MAX_LINES,
-    SHARE_SAME_BATCH,
     SHARE_TEMPLATE,
 )
 from .database import Builtin, Mapping
@@ -62,8 +61,8 @@ def select(
     A mapping is offered if the built-in list lacks its (shop, EAN). If the
     built-in list has another ID it is a conflict: a household often maps a
     barcode to a substitute on purpose, so conflicts are only offered on request.
-    Mappings shared in the last 60 days are skipped, except that pressing again
-    within an hour returns the same batch.
+    Mappings shared in the last 60 days are skipped, so each call gives the next
+    batch; `include_shared` offers them again.
     """
     excluded = set(exclude)
     offered: list[Mapping] = []
@@ -76,12 +75,6 @@ def select(
         if builtin_id is not None and not include_conflicts:
             continue
         offered.append(mapping)
-
-    if not include_shared:
-        recent = [m for m in offered if m.shared is not None and now - m.shared <= SHARE_SAME_BATCH]
-        if recent:
-            rest = [m for m in offered if m.shared is None or now - m.shared >= SHARE_AGAIN_AFTER]
-            return ShareBatch(recent[:SHARE_MAX_LINES], len(rest))
 
     eligible = [
         m

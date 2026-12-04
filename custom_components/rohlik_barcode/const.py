@@ -106,7 +106,6 @@ SHARE_TEMPLATE: Final = "add-products.yml"
 SHARE_FIELD: Final = "products"
 SHARE_MAX_LINES: Final = 100
 SHARE_AGAIN_AFTER: Final = timedelta(days=60)
-SHARE_SAME_BATCH: Final = timedelta(hours=1)
 SHARE_NOTIFICATION_ID: Final = f"{DOMAIN}_share"
 
 # Dispatcher signal: entities refresh when the state of the manager changes.

@@ -112,7 +112,7 @@ The README states that the integration sends product IDs to Rohlík from the hou
 
 **Batches:**
 - At most 100 lines per link. `remaining` says how many are left.
-- Pressing again within an hour returns the same batch.
+- Each press gives the next batch, in a notification of its own, so an unsent link is never replaced. `include_shared` offers shared ones again.
 
 **The link:** the pre-filled issue (§6.2), with lines `<shop> <ean> <id>`. Nothing else from the household goes in it: no names, dates, account or Home Assistant data.
 
@@ -231,7 +231,7 @@ The pull request body template repeats the table with product links, so the revi
   - hash stability;
   - echo safety (markdown and mentions in a bad line are not echoed).
 - **Integration tests:**
-  - share selection: missing only, conflicts opt-in, blocked excluded, 60-day re-offer, same batch within an hour, `exclude`, 100-line cap;
+  - share selection: missing only, conflicts opt-in, blocked excluded, 60-day re-offer, next batch on each press, `exclude`, 100-line cap;
   - link encoding;
   - name cache: from candidates, fetched alongside the add, the 1 s wait, stale names on failure, back-off and breaker, background refresh;
   - Store migration v1 → v2: names moved, empty names skipped, `shared` set;
@@ -240,7 +240,7 @@ The pull request body template repeats the table with product links, so the revi
 
 ## 9. Resolved questions
 
-1. **`shared` marker:** a timestamp; rows still missing are re-offered after 60 days, and the same batch returns within an hour.
+1. **`shared` marker:** a timestamp; rows still missing are re-offered after 60 days.
 2. **Archived products:** accepted only with `include-archived`.
 3. **Name fetch:** acceptable as revised in §5. It runs alongside the add, with at most 1 s of extra wait.
 4. **Format:** lines with a strict regex, not JSON.

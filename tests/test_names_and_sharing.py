@@ -11,6 +11,7 @@ from freezegun.api import FrozenDateTimeFactory
 import pytest
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -109,6 +110,21 @@ async def test_failed_names_back_off_then_pause(
     assert _calls(aioclient_mock, BUTTER_URL) == 6
 
 
+async def test_missing_products_do_not_pause_names(
+    hass: HomeAssistant, setup: MockConfigEntry, results: list,
+    aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory,
+) -> None:
+    """A 404 means the product is gone, not that the shop is down: no pause."""
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(BUTTER_URL, status=404)
+    for _ in range(6):
+        await scan(hass, BUTTER_EAN)
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(minutes=11))
+    assert _calls(aioclient_mock, BUTTER_URL) == 6
+    assert results[-1]["product_name"] is None
+
+
 async def test_old_name_is_used_and_refreshed(
     hass: HomeAssistant, setup: MockConfigEntry, results: list,
     aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory,
@@ -190,15 +206,16 @@ async def test_share_link(hass: HomeAssistant, setup: MockConfigEntry) -> None:
 async def test_share_batches(
     hass: HomeAssistant, setup: MockConfigEntry, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Same batch within an hour; nothing again for 60 days; then offered again."""
+    """Each call gives the next batch; nothing again for 60 days; then offered again."""
     await _link(hass, EANS[0], 111)
     first = await _share(hass)
+    assert [p["barcode"] for p in first["products"]] == [EANS[0]]
     await _link(hass, EANS[1], 222)
-    freezer.tick(timedelta(minutes=30))
-    again = await _share(hass)
-    assert again["products"] == first["products"] and again["remaining"] == 1
-    freezer.tick(timedelta(hours=1))
+    freezer.tick(timedelta(minutes=5))
     assert [p["barcode"] for p in (await _share(hass))["products"]] == [EANS[1]]
+    assert (await _share(hass))["count"] == 0
+    again = await _share(hass, include_shared=True)
+    assert again["count"] == 2
     freezer.tick(timedelta(hours=2))
     assert (await _share(hass))["count"] == 0
     freezer.tick(timedelta(days=60))
@@ -217,6 +234,26 @@ async def test_share_cap(hass: HomeAssistant, setup: MockConfigEntry) -> None:
     response = await _share(hass)
     assert (response["count"], response["remaining"]) == (100, 5)
     assert len(response["url"]) < 6000
+    # The next call, as the notification says, gives the rest.
+    response = await _share(hass)
+    assert (response["count"], response["remaining"]) == (5, 0)
+    assert response["products"][0]["barcode"] == "4000000000100"
+
+
+async def test_share_conflicts_on_request_right_after_a_share(
+    hass: HomeAssistant, setup: MockConfigEntry
+) -> None:
+    """include_conflicts works even just after another share."""
+    await _link(hass, EANS[0], 111)
+    await _link(hass, "8594003963759", 999)  # a conflict
+    assert (await _share(hass))["count"] == 1
+    response = await _share(hass, include_conflicts=True)
+    assert [p["barcode"] for p in response["products"]] == ["8594003963759"]
+
+
+async def test_share_rejects_a_bad_exclude(hass: HomeAssistant, setup: MockConfigEntry) -> None:
+    with pytest.raises(ServiceValidationError):
+        await _share(hass, exclude=["not-a-barcode"])
 
 
 async def test_share_button_notifies(
@@ -226,20 +263,27 @@ async def test_share_button_notifies(
     await scan(hass, BUTTER_EAN)  # caches the butter's name
     hass.data[DOMAIN].unlink("cz", BUTTER_EAN)
     await _link(hass, EANS[0], BUTTER_ID)
+    hass.data[DOMAIN].set_name("cz", 222, "Evil [x](http://y) <b>")
+    await _link(hass, EANS[1], 222)
     await hass.services.async_call(
         "button", "press", {"entity_id": "button.rohlik_barcode_share_taught_products"}, blocking=True
     )
     notifications = hass.data["persistent_notification"]
-    note = notifications["rohlik_barcode_share"]
+    note = notifications[f"rohlik_barcode_share_cz_{EANS[0]}"]
     assert note["title"] == "Share taught products"
+    assert "ready to share with everyone: 2." in note["message"]
     assert f"- cz {EANS[0]} → {BUTTER_ID}: {BUTTER_NAME}" in note["message"]
+    assert f"- cz {EANS[1]} → 222: Evil \\[x\\]\\(http://y\\) \\<b\\>" in note["message"]
     assert "](https://github.com/dvejsada/ha-barcode-scanner/issues/new?" in note["message"]
     assert "public GitHub issue" in note["message"]
 
+    # Pressing again doesn't replace the unsent link.
+    await _link(hass, EANS[3], 333)
     await hass.services.async_call(
         "button", "press", {"entity_id": "button.rohlik_barcode_share_taught_products"}, blocking=True
-    )  # same batch within the hour
-    assert f"- cz {EANS[0]}" in notifications["rohlik_barcode_share"]["message"]
+    )
+    assert f"- cz {EANS[0]}" in notifications[f"rohlik_barcode_share_cz_{EANS[0]}"]["message"]
+    assert f"- cz {EANS[3]} → 333" in notifications[f"rohlik_barcode_share_cz_{EANS[3]}"]["message"]
 
 
 async def test_share_button_with_nothing_to_share(hass: HomeAssistant, setup: MockConfigEntry) -> None:
@@ -281,8 +325,15 @@ async def test_migration_from_version_1(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    url = "https://www.rohlik.cz/api/v1/products/111"
+    aioclient_mock.get(url, json={"id": 111, "name": "Pencil A2"})
     await scan(hass, EANS[0])
-    assert (results[-1]["result"], results[-1]["product_name"]) == ("paused", "Pencil A")
+    assert results[-1]["result"] == "paused"
+    assert results[-1]["product_name"] in ("Pencil A", "Pencil A2")  # the old name, or the refresh if it won
+    await hass.async_block_till_done()
+    assert _calls(aioclient_mock, url) == 1  # a migrated name's age is unknown: refreshed
+    await scan(hass, EANS[0])
+    assert results[-1]["product_name"] == "Pencil A2"
     await scan(hass, EANS[2])
     assert results[-1]["result"] == "ignored"
     await hass.config_entries.async_unload(entry.entry_id)

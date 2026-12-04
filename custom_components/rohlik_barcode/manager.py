@@ -44,7 +44,6 @@ from .const import (
     RESULT_UNSUPPORTED,
     SCANNER_EVENT,
     SHARE_NOTIFICATION_ID,
-    SHARE_SAME_BATCH,
     SHOP_LANGUAGE,
     SIGNAL_UPDATE,
     SOURCE_ACTION,
@@ -77,14 +76,14 @@ TEXTS = {
         "add_timeout": "Remembered; adding it took too long, check the cart",
         "share_title": "Share taught products",
         "share_intro": (
-            "{count} products your household taught are ready to share with everyone. "
+            "Products your household taught, ready to share with everyone: {count}. "
             "The link opens a public GitHub issue under your GitHub account, with only "
             "their barcodes and product numbers. Delete any line you don't want to share, "
             "or that is a substitute rather than the exact product, then send it. "
             "Open the link in a browser."
         ),
         "share_link": "Open the pre-filled issue",
-        "share_more": "{count} more remain: press the button again after sending these.",
+        "share_more": "More remain: {count}. Press the button again for the next batch.",
         "share_none": (
             "Nothing new to share: every product your household taught is in the "
             "built-in list, or was shared in the last 60 days."
@@ -104,20 +103,25 @@ TEXTS = {
         "add_timeout": "Zapamatováno; přidání trvalo příliš dlouho, zkontrolujte košík",
         "share_title": "Sdílet naučené výrobky",
         "share_intro": (
-            "{count} výrobků, které se vaše domácnost naučila, je připraveno ke sdílení "
-            "se všemi. Odkaz otevře veřejné hlášení (issue) na GitHubu pod vaším účtem, "
+            "Výrobky, které se vaše domácnost naučila, připravené ke sdílení se všemi: "
+            "{count}. Odkaz otevře veřejné hlášení (issue) na GitHubu pod vaším účtem, "
             "jen s jejich čárovými kódy a čísly výrobků. Smažte řádky, které sdílet "
             "nechcete nebo které jsou náhradou, ne přesně tímto výrobkem, a odešlete. "
             "Odkaz otevřete v prohlížeči."
         ),
         "share_link": "Otevřít předvyplněné hlášení",
-        "share_more": "Zbývá dalších {count}: po odeslání těchto stiskněte tlačítko znovu.",
+        "share_more": "Zbývá dalších: {count}. Pro další dávku stiskněte tlačítko znovu.",
         "share_none": (
             "Není co sdílet: všechny výrobky, které se domácnost naučila, už jsou "
             "ve vestavěném seznamu, nebo byly sdíleny za posledních 60 dní."
         ),
     },
 }
+
+
+def _escape(text: str) -> str:
+    """Escape Markdown and HTML in a shop's product name."""
+    return "".join(f"\\{c}" if c in "\\`*_[]()<>#|!" else c for c in text)
 
 
 @dataclass(slots=True)
@@ -581,9 +585,9 @@ class BarcodeManager:
         include_shared: bool = False,
         exclude: list[str] | None = None,
     ) -> ShareBatch:
-        """Choose the taught products to share and mark them shared."""
+        """Choose the next taught products to share and mark them shared."""
         now = dt_util.utcnow()
-        excluded = {code.ean for b in exclude or [] if (code := normalize(b)).ean}
+        excluded = {self.ean_or_raise(barcode) for barcode in exclude or []}
         batch = select(
             self.database.mappings(),
             self.database.builtin,
@@ -592,9 +596,8 @@ class BarcodeManager:
             include_shared=include_shared,
             exclude=excluded,
         )
-        # A repeat within the hour keeps the batch's original time.
-        if fresh := [m for m in batch.items if m.shared is None or now - m.shared > SHARE_SAME_BATCH]:
-            self.database.mark_shared(fresh, now)
+        if batch.items:
+            self.database.mark_shared(batch.items, now)
         return batch
 
     def share_products(self, batch: ShareBatch) -> list[dict[str, Any]]:
@@ -610,9 +613,14 @@ class BarcodeManager:
         ]
 
     def async_share_notification(self) -> ShareBatch:
-        """The Share button: a persistent notification with the link and the list."""
+        """The Share button: a persistent notification with the link and the list.
+
+        Each batch gets its own notification, so the next press never replaces a
+        link that wasn't sent yet.
+        """
         texts = self._texts()
         batch = self.share()
+        notification_id = SHARE_NOTIFICATION_ID
         if not batch.items:
             message = texts["share_none"]
         else:
@@ -624,14 +632,15 @@ class BarcodeManager:
             ]
             lines += [
                 f"- {m.shop} {m.ean} → {m.product_id}"
-                + (f": {name}" if (name := self.names.cached(m.shop, m.product_id)) else "")
+                + (f": {_escape(name)}" if (name := self.names.cached(m.shop, m.product_id)) else "")
                 for m in batch.items
             ]
             if batch.remaining:
                 lines += ["", texts["share_more"].format(count=batch.remaining)]
             message = "\n".join(lines)
+            notification_id = f"{SHARE_NOTIFICATION_ID}_{batch.items[0].shop}_{batch.items[0].ean}"
         persistent_notification.async_create(
-            self.hass, message, title=texts["share_title"], notification_id=SHARE_NOTIFICATION_ID
+            self.hass, message, title=texts["share_title"], notification_id=notification_id
         )
         return batch
 
