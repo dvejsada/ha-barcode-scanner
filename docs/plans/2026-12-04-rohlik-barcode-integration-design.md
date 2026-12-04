@@ -68,7 +68,7 @@ Seeded with the 15 `cz` mappings from HA-RohlikCZ's `barcode_to_product_id.json`
 
 ```json
 {
-  "mappings": {"cz": {"8595643813046": {"id": 1462148, "name": "Miil Máslo 82%", "source": "notification", "created": "…"}}},
+  "mappings": {"cz": {"8595643813046": {"id": 1462148, "name": "Miil Máslo 82%", "source": "teaching", "created": "…"}}},
   "blocked": {"cz": ["8594000000000"]},
   "pending": {"a1b2c3d4e5f60718": {"shop": "cz", "ean": "…", "quantity": 1, "scanned_at": "…", "adding": true, "searched": true, "hint": "…", "candidates": […]}},
   "adding_enabled": true
@@ -109,7 +109,7 @@ Scans go into a queue handled by one worker, in order. Repeated scans of the sam
 1. Normalise (4.4). `invalid` and `unsupported` finish here.
 2. Read the shop from the linked account (4.1).
 3. Look up (4.3 order). Blocked → `ignored`.
-4. **Known product:** if **Add to cart** is off → `paused`. Otherwise call `rohlikcz.add_to_cart`. Added only if the ID is in `added_products`; otherwise `add_failed` with reason `refused`.
+4. **Known product:** if **Add to cart** was off when the scan arrived → `paused` (judged on arrival, not when a queued scan's turn comes). Otherwise call `rohlikcz.add_to_cart`. Added only if the ID is in `added_products`; otherwise `add_failed` with reason `refused`.
 5. **Unknown product:** `unknown`, and start teaching (section 6), also when paused.
 6. Fire the result.
 
@@ -117,7 +117,7 @@ Scans go into a queue handled by one worker, in order. Repeated scans of the sam
 
 | Situation | Result |
 |---|---|
-| Linked account removed | `add_failed`, reason `account_unavailable`; a Repairs issue asks to reconfigure. If an HA-RohlikCZ entry with the same unique ID appears (removed and re-added), the integration re-links to it and clears the issue. |
+| Linked account removed | `add_failed`, reason `account_unavailable`; a Repairs issue points to the Reconfigure step, which links another account. If an HA-RohlikCZ entry with the same unique ID appears (removed and re-added), the integration re-links to it and clears the issue. |
 | Account not loaded (starting, reloading, offline at start) or its actions missing | `add_failed`, reason `account_unavailable` |
 | The action raises any other error | `add_failed`, reason `error` |
 
@@ -130,7 +130,7 @@ Bus event `rohlik_barcode_scan` and an event entity **Scan** with the same data:
 | Field | Description |
 |---|---|
 | `result` | `added`, `add_failed`, `unknown`, `linked`, `ignored`, `paused`, `invalid`, `unsupported` |
-| `reason` | for `add_failed`: `refused` (includes a failed request, fact 5), `account_unavailable`, `error` |
+| `reason` | for `add_failed`: `refused` (includes a failed request, fact 5), `account_unavailable`, `timeout` (no answer within 60 s; HA-RohlikCZ adds before it refreshes, so the product may well be in the cart), `error` |
 | `barcode`, `ean`, `shop` | the scan; `None` for `invalid`, so private QR content (Wi-Fi passwords) isn't recorded |
 | `product_id`, `product_name`, `quantity` | when known |
 | `source` | `scan`, `action`, `teaching` |
@@ -141,7 +141,7 @@ Bus event `rohlik_barcode_scan` and an event entity **Scan** with the same data:
 
 ### 6.1 Pending scans
 
-An unknown scan creates a pending scan keyed by (shop, EAN), with a random ID. Scanning the same unknown product again within 15 minutes adds to its quantity (capped at 99) instead of creating another; a later scan restarts the quantity, because the earlier one may already be in an ordered cart. Pending scans expire after 24 hours. Scans are processed one at a time, in order.
+An unknown scan creates a pending scan keyed by (shop, EAN), with a random ID. Scanning the same unknown product again within 15 minutes adds to its quantity (capped at 99) instead of creating another; a later scan restarts the quantity, because the earlier one may already be in an ordered cart. Pending scans expire after 24 hours. Scans are processed one at a time, in order. If the account moves to another shop, a pending scan is dropped (and its notification cleared) the next time it would be searched: its candidates and any new search would be for the other shop.
 
 ### 6.2 Candidates
 
@@ -154,7 +154,7 @@ An unknown scan creates a pending scan keyed by (shop, EAN), with a random ID. S
 Sent to the notify actions chosen in the options (any `notify.*` action, including groups), with tag `rohlik_barcode_<id>` so a later update replaces it:
 
 > **Unknown product (×2)**
-> 8595643813046 · Open Food Facts: Miil Butter
+> 8595643813046 · Miil Butter
 > 1. Miil Máslo 82% · 250 g · 54,90 Kč
 > 2. Milko Máslo · 250 g · 49,90 Kč
 >
@@ -164,8 +164,9 @@ Sent to the notify actions chosen in the options (any `notify.*` action, includi
 - **Search** is a text-reply action: the household types a name, the integration searches it and updates the same notification with new candidates. This covers products Open Food Facts doesn't know.
 - Action IDs are `RHB_<pending id>_<choice>`. The choice is the candidate's product ID, accepted only if it is one of the stored candidates. Not an index: a phone may still show an older list after a new Search, and an index would then pick a different product. A tap on a product no longer offered does nothing.
 - Choosing a candidate saves the household mapping and, if **Add to cart** is on and the last scan of it was less than 15 minutes ago, adds the pending quantity to the cart (`added`). Otherwise it links only (`linked`), so a tap hours later doesn't add to a cart that may already be ordered. **Add to cart** is judged twice: it must have been on when the product was scanned and still be on at the tap. The mapping is saved before anything is awaited, so a scan arriving meanwhile already finds it.
-- After a tap, the notification is replaced (same tag) by the outcome: "Added to the cart", "Remembered, not added to the cart" or "Remembered, but it could not be added". Resolving a pending scan any other way (action, block, expiry) clears it with `clear_notification`, sent only to `mobile_app_*` targets: other notify services would deliver the literal text.
-- A failed Search keeps the earlier candidates and says the search failed. An older search finishing after a newer one is discarded.
+- After a tap or the `link` action, the notification is replaced (same tag) by the outcome: "Added to the cart", "Remembered, not added to the cart", "Remembered, but it could not be added" or, after a timeout, "check the cart". Block and expiry clear it with `clear_notification`. Both go only to `mobile_app_*` targets: other notify services can't replace a message, and would deliver `clear_notification` as text. They get the question only.
+- Notifications are sent one at a time, and a question is not sent once its scan is resolved, so a slow question can't land after its outcome.
+- A failed Search keeps the earlier candidates and says the search failed. If every search of the first, automatic round failed (account not loaded, say), the notification says so and the scan stays unsearched: the next scan of it, or the next start, searches again. An older search finishing after a newer one is discarded.
 - A Search reply is cut to 100 characters. A tap on a resolved or expired scan does nothing.
 - Notification text is English or Czech, following Home Assistant's language.
 
@@ -189,6 +190,8 @@ One config entry (`single_config_entry`).
 
 - **Config flow:** HA-RohlikCZ account (aborts if none exists), Open Food Facts lookups, scanner devices (optional, ESPHome devices), notify actions (optional).
 - **Options flow:** scanner devices, notify actions, Open Food Facts lookups.
+- **Reconfigure:** links another HA-RohlikCZ account.
+- **Removing** the integration drops pending scans but keeps the household's mappings and blocks in `.storage/rohlik_barcode`, so removing and re-adding loses nothing. Delete that file to forget them.
 
 ## 9. Built-in database maintenance
 

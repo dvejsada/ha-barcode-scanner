@@ -84,6 +84,39 @@ class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         return self.async_show_form(step_id="user", data_schema=vol.Schema(schema), errors=errors)
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Link another Rohlík account, keeping what the household taught."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            account = self.hass.config_entries.async_get_entry(user_input[CONF_ROHLIK_ENTRY_ID])
+            if account is None or account.domain != ROHLIK_DOMAIN:
+                errors[CONF_ROHLIK_ENTRY_ID] = "account_not_found"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={
+                        CONF_ROHLIK_ENTRY_ID: account.entry_id,
+                        CONF_ROHLIK_UNIQUE_ID: account.unique_id,
+                    },
+                )
+
+        accounts = self.hass.config_entries.async_entries(ROHLIK_DOMAIN)
+        if not accounts:
+            return self.async_abort(reason="no_rohlik_account")
+        current = entry.data.get(CONF_ROHLIK_ENTRY_ID)
+        default = current if any(a.entry_id == current for a in accounts) else accounts[0].entry_id
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_ROHLIK_ENTRY_ID, default=default): ConfigEntrySelector(
+                    ConfigEntrySelectorConfig(integration=ROHLIK_DOMAIN)
+                )
+            }
+        )
+        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:

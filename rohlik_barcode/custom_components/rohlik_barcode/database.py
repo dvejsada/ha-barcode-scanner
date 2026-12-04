@@ -43,6 +43,18 @@ def load_builtin(path: Path = BUILTIN_PATH) -> dict[str, dict[str, Product]]:
     return builtin
 
 
+def _upgrade_pending(item: dict[str, Any]) -> dict[str, Any]:
+    """Fill in keys a pending scan stored by an older version lacks."""
+    return {
+        # Older versions searched before storing, so a stored scan was searched.
+        "searched": True,
+        "adding": True,
+        "hint": None,
+        "candidates": [],
+        **item,
+    }
+
+
 class BarcodeDatabase:
     """Household mappings, blocked barcodes and pending scans, over the built-in file."""
 
@@ -62,7 +74,10 @@ class BarcodeDatabase:
             self._data = {
                 "mappings": stored.get("mappings", {}),
                 "blocked": stored.get("blocked", {}),
-                "pending": stored.get("pending", {}),
+                "pending": {
+                    pending_id: _upgrade_pending(item)
+                    for pending_id, item in stored.get("pending", {}).items()
+                },
                 "adding_enabled": stored.get("adding_enabled", True),
             }
 
@@ -73,9 +88,14 @@ class BarcodeDatabase:
         """Write pending changes now (on unload)."""
         await self._store.async_save(self._data)
 
-    async def async_remove(self) -> None:
-        """Delete the household data (when the integration is removed)."""
-        await self._store.async_remove()
+    async def async_drop_pending(self) -> None:
+        """Forget all pending scans and save now (when the integration is removed).
+
+        Mappings and blocks are kept: re-adding the integration, e.g. to link
+        another account, must not lose what the household taught.
+        """
+        self._data["pending"] = {}
+        await self.async_flush()
 
     @property
     def adding_enabled(self) -> bool:

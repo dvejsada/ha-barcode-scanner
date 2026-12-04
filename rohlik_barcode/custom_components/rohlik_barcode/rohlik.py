@@ -21,6 +21,7 @@ from .const import (
     REASON_ACCOUNT_UNAVAILABLE,
     REASON_ERROR,
     REASON_REFUSED,
+    REASON_TIMEOUT,
     ROHLIK_CONF_SITE,
     ROHLIK_DOMAIN,
 )
@@ -125,8 +126,10 @@ class RohlikAccount:
             _LOGGER.warning("Cannot add product %s: %s", product_id, err)
             return REASON_ACCOUNT_UNAVAILABLE
         except TimeoutError:
-            _LOGGER.warning("Adding product %s timed out", product_id)
-            return REASON_ERROR
+            # HA-RohlikCZ adds the product first and refreshes the account after,
+            # so a timeout usually means it is in the cart: don't call it a failure.
+            _LOGGER.warning("Adding product %s timed out; it may have been added", product_id)
+            return REASON_TIMEOUT
         except Exception as err:  # noqa: BLE001 - any failure, e.g. vol.Invalid on a schema change
             _LOGGER.warning("Adding product %s failed: %s", product_id, err)
             return REASON_ERROR

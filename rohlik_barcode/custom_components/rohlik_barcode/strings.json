@@ -15,11 +15,19 @@
           "devices": "ESPHome scanners to accept scans from. Leave empty to accept all.",
           "notify": "Notify actions, e.g. mobile_app_your_phone. The notification offers matching products and a search."
         }
+      },
+      "reconfigure": {
+        "title": "Change the Rohlík account",
+        "description": "Products go to this account's cart, in its shop. What your household taught is kept; it applies to the shop it was taught in.",
+        "data": {
+          "rohlik_entry_id": "Rohlík account"
+        }
       }
     },
     "abort": {
       "no_rohlik_account": "Set up the Rohlík.cz integration first.",
-      "single_instance_allowed": "Already configured."
+      "single_instance_allowed": "Already configured.",
+      "reconfigure_successful": "Rohlík Barcode now uses the chosen account."
     },
     "error": {
       "account_not_found": "This Rohlík account was not found."
@@ -70,7 +78,7 @@
   "issues": {
     "account_missing": {
       "title": "Rohlík account removed",
-      "description": "The Rohlík account linked to Rohlík Barcode no longer exists, so scanned products cannot be added. Add the account again in the Rohlík.cz integration, or remove and set up Rohlík Barcode again."
+      "description": "The Rohlík account linked to Rohlík Barcode no longer exists, so scanned products cannot be added. Add the account again in the Rohlík.cz integration, or choose another account: open Rohlík Barcode under Settings → Devices & services and choose Reconfigure."
     }
   },
   "services": {

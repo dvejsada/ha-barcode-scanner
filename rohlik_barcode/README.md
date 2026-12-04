@@ -18,7 +18,7 @@ Copy `custom_components/rohlik_barcode` into the `custom_components` folder of y
 - **Rohlík account**: products go to this account's cart, in its shop.
 - **Look up unknown barcodes on Open Food Facts**: sends only the barcode of an unknown product to [Open Food Facts](https://world.openfoodfacts.org), to suggest matching products. Turn it off to never contact it.
 - **Scanners**: the ESPHome scanners to accept scans from; empty accepts all.
-- **Ask about unknown products via**: notify actions such as `mobile_app_your_phone`. Other notify actions (a group, Telegram…) get the question too, but only Companion app phones have the buttons, and only they get the notification removed once it's answered.
+- **Ask about unknown products via**: notify actions such as `mobile_app_your_phone`. Other notify actions (a group, Telegram…) get the question too, but nothing after it: only Companion app phones have the buttons, and only there is the question replaced by the outcome once it's answered.
 
 ## How it works
 
@@ -29,7 +29,7 @@ Each scan is looked up by barcode **in your account's shop**: Rohlík product nu
 
 A notification answered more than 15 minutes after the scan remembers the product without adding it, so a late answer never changes a cart you may already have ordered. The same goes for a product scanned while **Add to cart** was off: what counts is the switch at the time of the scan. Unanswered scans expire after 24 hours.
 
-The integration starts with a small built-in list of products (Rohlík.cz only, for now). What your household teaches it is stored in Home Assistant and takes priority over the built-in list.
+The integration starts with a small built-in list of products (Rohlík.cz only, for now). What your household teaches it is stored in Home Assistant and takes priority over the built-in list. It is kept when you remove the integration; to use another Rohlík account, choose **Reconfigure** on the integration instead. Products taught for one shop don't carry over to another.
 
 ### Entities
 
@@ -46,7 +46,7 @@ Each scan fires the event `rohlik_barcode_scan` (and the **Scan** entity) with:
 | Field | |
 |---|---|
 | `result` | `added`, `add_failed`, `unknown`, `linked` (taught without adding), `ignored`, `paused`, `invalid` (not a product barcode), `unsupported` (in-store or coupon code) |
-| `reason` | for `add_failed`: `refused` (the shop didn't add it: out of stock, not sold, or the request to the shop failed), `account_unavailable` (the Rohlík account is not loaded), `error` |
+| `reason` | for `add_failed`: `refused` (the shop didn't add it: out of stock, not sold, or the request to the shop failed), `account_unavailable` (the Rohlík account is not loaded), `timeout` (no answer within a minute: it may well be in the cart, check before scanning again), `error` |
 | `barcode`, `ean`, `shop` | the scan |
 | `product_id`, `product_name`, `quantity` | when known |
 | `source` | `scan`, `action` or `teaching` |

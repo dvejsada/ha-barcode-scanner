@@ -52,6 +52,8 @@ RESULTS: Final = [
 REASON_REFUSED: Final = "refused"
 REASON_ACCOUNT_UNAVAILABLE: Final = "account_unavailable"
 REASON_ERROR: Final = "error"
+# No answer in time: HA-RohlikCZ adds first and refreshes after, so it may be in the cart.
+REASON_TIMEOUT: Final = "timeout"
 
 SOURCE_SCAN: Final = "scan"
 SOURCE_ACTION: Final = "action"

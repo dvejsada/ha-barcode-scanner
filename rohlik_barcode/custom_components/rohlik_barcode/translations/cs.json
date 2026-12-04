@@ -15,11 +15,19 @@
           "devices": "Skenery ESPHome, ze kterých přijímat skeny. Prázdné = všechny.",
           "notify": "Akce notify, např. mobile_app_vas_telefon. Oznámení nabídne odpovídající výrobky a hledání."
         }
+      },
+      "reconfigure": {
+        "title": "Změnit účet Rohlík",
+        "description": "Výrobky se přidávají do košíku tohoto účtu, v jeho obchodě. Co se domácnost naučila, zůstane zachováno; platí pro obchod, ve kterém se to naučila.",
+        "data": {
+          "rohlik_entry_id": "Účet Rohlík"
+        }
       }
     },
     "abort": {
       "no_rohlik_account": "Nejprve nastavte integraci Rohlík.cz.",
-      "single_instance_allowed": "Již nastaveno."
+      "single_instance_allowed": "Již nastaveno.",
+      "reconfigure_successful": "Rohlík Barcode teď používá vybraný účet."
     },
     "error": {
       "account_not_found": "Tento účet Rohlík nebyl nalezen."
@@ -70,7 +78,7 @@
   "issues": {
     "account_missing": {
       "title": "Účet Rohlík byl odebrán",
-      "description": "Účet Rohlík propojený s Rohlík Barcode už neexistuje, takže naskenované výrobky nelze přidat. Přidejte účet znovu v integraci Rohlík.cz, nebo Rohlík Barcode odeberte a nastavte znovu."
+      "description": "Účet Rohlík propojený s Rohlík Barcode už neexistuje, takže naskenované výrobky nelze přidat. Přidejte účet znovu v integraci Rohlík.cz, nebo vyberte jiný účet: otevřete Rohlík Barcode v Nastavení → Zařízení a služby a zvolte Překonfigurovat."
     }
   },
   "services": {

@@ -30,6 +30,7 @@ from .const import (
     MOBILE_APP_ACTION_EVENT,
     PENDING_EXPIRY,
     REASON_ACCOUNT_UNAVAILABLE,
+    REASON_TIMEOUT,
     RESULT_ADD_FAILED,
     RESULT_ADDED,
     RESULT_EVENT,
@@ -67,6 +68,7 @@ TEXTS = {
         "added": "Added to the cart",
         "linked": "Remembered, not added to the cart",
         "add_failed": "Remembered, but it could not be added to the cart",
+        "add_timeout": "Remembered; adding it took too long, check the cart",
     },
     "cs": {
         "title": "Neznámý výrobek",
@@ -79,6 +81,7 @@ TEXTS = {
         "added": "Přidáno do košíku",
         "linked": "Zapamatováno, do košíku nepřidáno",
         "add_failed": "Zapamatováno, ale do košíku se přidat nepodařilo",
+        "add_timeout": "Zapamatováno; přidání trvalo příliš dlouho, zkontrolujte košík",
     },
 }
 
@@ -122,6 +125,9 @@ class BarcodeManager:
         self._lock = asyncio.Lock()
         # Latest search per pending scan; an older search finishing later is discarded.
         self._search_generation: dict[str, int] = {}
+        # Notifications are sent one at a time, so a question still being sent
+        # can't arrive after the outcome that replaces it.
+        self._notify_lock = asyncio.Lock()
 
     @property
     def adding_enabled(self) -> bool:
@@ -164,18 +170,20 @@ class BarcodeManager:
     @callback
     def enqueue(self, barcode: str, quantity: int, source: str) -> None:
         """Handle a scan; scans are processed one at a time, in order."""
+        # Add to cart is judged when the scan arrives, not when its turn comes.
+        adding = self.adding_enabled
         self.entry.async_create_task(
-            self.hass, self._process_in_order(barcode, quantity, source), f"{DOMAIN}_scan"
+            self.hass, self._process_in_order(barcode, quantity, source, adding), f"{DOMAIN}_scan"
         )
 
-    async def _process_in_order(self, barcode: str, quantity: int, source: str) -> None:
+    async def _process_in_order(self, barcode: str, quantity: int, source: str, adding: bool) -> None:
         async with self._lock:
             try:
-                await self._process(barcode, quantity, source)
+                await self._process(barcode, quantity, source, adding)
             except Exception:
                 _LOGGER.exception("Processing a barcode failed")
 
-    async def _process(self, raw: str, quantity: int, source: str) -> None:
+    async def _process(self, raw: str, quantity: int, source: str, adding: bool) -> None:
         code = normalize(raw)
         if code.kind is BarcodeKind.INVALID:
             # Not a product barcode, and possibly private (a Wi-Fi QR code, say):
@@ -207,7 +215,7 @@ class BarcodeManager:
         elif found.product is not None:
             result.product_id = found.product.id
             result.product_name = found.product.name or None
-            if not self.adding_enabled:
+            if not adding:
                 result.result = RESULT_PAUSED
             elif (reason := await self.account.add_to_cart(found.product.id, quantity)) is None:
                 result.result = RESULT_ADDED
@@ -215,12 +223,12 @@ class BarcodeManager:
                 result.result = RESULT_ADD_FAILED
                 result.reason = reason
         else:
-            self._start_teaching(shop, ean, quantity)
+            self._start_teaching(shop, ean, quantity, adding)
         self._fire(result)
 
     # Teaching
 
-    def _start_teaching(self, shop: str, ean: str, quantity: int) -> None:
+    def _start_teaching(self, shop: str, ean: str, quantity: int, adding: bool) -> None:
         now = dt_util.utcnow()
         if (pending_id := self.database.find_pending(shop, ean)) is not None:
             item = dict(self.database.pending[pending_id])
@@ -230,13 +238,16 @@ class BarcodeManager:
             # Otherwise the earlier scans may already be in an ordered cart: start over.
             item["quantity"] = min(quantity, MAX_QUANTITY)
             item["scanned_at"] = now.isoformat()
-            item["adding"] = self.adding_enabled
+            item["adding"] = adding
             self.database.put_pending(pending_id, item)
             self._changed()
             if item.get("searched"):
                 self.entry.async_create_task(
                     self.hass, self._async_notify(pending_id), f"{DOMAIN}_notify"
                 )
+            else:
+                # The first search failed (or is still running): search again.
+                self._start_search(pending_id, None)
             return
 
         pending_id = secrets.token_hex(8)
@@ -248,7 +259,7 @@ class BarcodeManager:
                 "quantity": min(quantity, MAX_QUANTITY),
                 "scanned_at": now.isoformat(),
                 # Whether the scan happened with Add to cart on.
-                "adding": self.adding_enabled,
+                "adding": adding,
                 "searched": False,
                 "hint": None,
                 "candidates": [],
@@ -271,7 +282,7 @@ class BarcodeManager:
     ) -> None:
         """Find candidates (outside the scan order) and notify the household."""
         item = self.database.pending.get(pending_id)
-        if item is None:
+        if item is None or await self._async_drop_if_shop_changed(pending_id):
             return
         failed = False
         try:
@@ -280,45 +291,76 @@ class BarcodeManager:
                 failed = found is None
                 candidates, hint = (found or []), query
             else:
-                candidates, hint = await self._suggest(item["shop"], item["ean"])
+                candidates, hint, failed = await self._suggest(item["shop"], item["ean"])
         except Exception:
             _LOGGER.exception("Finding products for %s failed", item["ean"])
-            candidates, hint, failed = [], None, bool(query)
+            candidates, hint, failed = [], None, True
 
         if self._search_generation.get(pending_id) != generation:
             return  # a newer search was started
         item = self.database.pending.get(pending_id)
         if item is None:
             return  # resolved while searching
-        updated = {**item, "searched": True}
+        if await self._async_drop_if_shop_changed(pending_id):
+            return  # the candidates may be from the other shop
+        updated = dict(item)
         if not failed:
-            # A failed search keeps the earlier candidates.
+            # A failed search keeps the earlier candidates, and a failed first
+            # search is tried again on the next scan or start.
+            updated["searched"] = True
             updated["hint"] = hint
             updated["candidates"] = [c.as_dict() for c in candidates]
         self.database.put_pending(pending_id, updated)
         self._changed()
         await self._async_notify(pending_id, search_failed=failed)
 
-    async def _suggest(self, shop: str, ean: str) -> tuple[list[Candidate], str | None]:
-        """Suggest Rohlík products from the Open Food Facts name."""
+    async def _suggest(
+        self, shop: str, ean: str
+    ) -> tuple[list[Candidate], str | None, bool]:
+        """Suggest Rohlík products from the Open Food Facts name.
+
+        Return the candidates, the hint shown to the household, and whether every
+        Rohlík search failed (as opposed to finding nothing).
+        """
         if not self.entry.options.get(CONF_OPEN_FOOD_FACTS, True):
-            return [], None
+            return [], None, False
         product = await self._off.lookup(ean, SHOP_LANGUAGE.get(shop, "en"))
         if product is None:
-            return [], None
+            return [], None, False
 
         queries = list(dict.fromkeys(q for q in (product.label, product.name, product.brand) if q))
         found: dict[int, Candidate] = {}
+        answered = False
         # Favourites rank first: a product scanned at home was probably bought before.
         favourites = await self.account.search(queries[0], favourite=True, limit=MAX_CANDIDATES)
+        answered |= favourites is not None
         for candidate in favourites or []:
             found.setdefault(candidate.id, candidate)
         for query in queries:
             if len(found) >= MAX_CANDIDATES:
                 break
-            for candidate in await self.account.search(query, limit=MAX_CANDIDATES) or []:
+            results = await self.account.search(query, limit=MAX_CANDIDATES)
+            answered |= results is not None
+            for candidate in results or []:
                 found.setdefault(candidate.id, candidate)
-        return list(found.values())[:MAX_CANDIDATES], product.label
+        return list(found.values())[:MAX_CANDIDATES], product.label, not answered
+
+    async def _async_drop_if_shop_changed(self, pending_id: str) -> bool:
+        """Drop a pending scan whose account now shops elsewhere; True if dropped.
+
+        Its candidates and any new search would be for the other shop, and its
+        product IDs mean something else there (or nothing).
+        """
+        item = self.database.pending.get(pending_id)
+        shop = self._current_shop()
+        if item is None or shop is None or shop == item["shop"]:
+            return False
+        _LOGGER.info("Dropping the pending scan of %s: the account now shops in %s", item["ean"], shop)
+        self.database.pop_pending(pending_id)
+        self._search_generation.pop(pending_id, None)
+        self._changed()
+        await self._async_clear_notification(pending_id)
+        return True
 
     @callback
     def _on_notification_action(self, event: Event) -> None:
@@ -503,37 +545,45 @@ class BarcodeManager:
                 "textInputPlaceholder": texts["placeholder"],
             }
         )
-        await self._async_send(
-            self._targets(),
-            {
-                "title": title,
-                "message": "\n".join(lines),
-                "data": {"tag": self._tag(pending_id), "actions": actions},
-            },
-        )
+        message = {
+            "title": title,
+            "message": "\n".join(lines),
+            "data": {"tag": self._tag(pending_id), "actions": actions},
+        }
+        async with self._notify_lock:
+            # Answered while waiting: don't put the question back on the phones.
+            if pending_id in self.database.pending:
+                await self._async_send(self._targets(), message)
 
     async def _async_notify_outcome(self, pending_id: str, result: ScanResult) -> None:
-        """Replace the question with what happened (same tag on the Companion app)."""
-        if not self._targets():
+        """Replace the question with what happened (same tag on the Companion app).
+
+        Other notify services can't replace a message, so they only get the question.
+        """
+        if not (targets := self._mobile_targets()):
             return
         name = result.product_name or f"#{result.product_id}"
         quantity = f" (×{result.quantity})" if result.quantity > 1 else ""
-        await self._async_send(
-            self._targets(),
-            {
-                "title": self._texts()[result.result],
-                "message": f"{name}{quantity}",
-                "data": {"tag": self._tag(pending_id)},
-            },
-        )
+        title = self._texts()[
+            "add_timeout" if result.reason == REASON_TIMEOUT else result.result
+        ]
+        async with self._notify_lock:
+            await self._async_send(
+                targets,
+                {"title": title, "message": f"{name}{quantity}", "data": {"tag": self._tag(pending_id)}},
+            )
 
     async def _async_clear_notification(self, pending_id: str) -> None:
         # clear_notification is a Companion app command; other notify services
         # would show it as text.
-        if targets := [t for t in self._targets() if t.startswith("mobile_app_")]:
-            await self._async_send(
-                targets, {"message": "clear_notification", "data": {"tag": self._tag(pending_id)}}
-            )
+        if targets := self._mobile_targets():
+            async with self._notify_lock:
+                await self._async_send(
+                    targets, {"message": "clear_notification", "data": {"tag": self._tag(pending_id)}}
+                )
+
+    def _mobile_targets(self) -> list[str]:
+        return [t for t in self._targets() if t.startswith("mobile_app_")]
 
     async def _async_send(self, targets: list[str], data: dict[str, Any]) -> None:
         for target in targets:

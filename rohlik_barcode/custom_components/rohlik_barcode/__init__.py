@@ -57,9 +57,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntr
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntry) -> None:
-    """Delete the household data and the repair issue."""
+    """Delete the repair issue and the pending scans; keep what the household taught."""
     ir.async_delete_issue(hass, DOMAIN, ISSUE_ACCOUNT_MISSING)
     if (database := hass.data.pop(DOMAIN, None)) is None:
-        builtin: dict = {}
-        database = BarcodeDatabase(hass, builtin)
-    await database.async_remove()
+        database = BarcodeDatabase(hass, {})
+        await database.async_load()
+    await database.async_drop_pending()
