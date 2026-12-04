@@ -2,6 +2,7 @@
   "domain": "rohlik_barcode",
   "name": "Rohlík Barcode",
   "after_dependencies": ["rohlikcz", "mobile_app", "esphome"],
+  "categories": ["productivity_information.shopping_groceries"],
   "codeowners": ["@dvejsada"],
   "config_flow": true,
   "documentation": "https://github.com/dvejsada/ha-barcode-scanner",
