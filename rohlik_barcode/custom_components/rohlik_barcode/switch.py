@@ -5,10 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.const import STATE_OFF
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import RohlikBarcodeConfigEntry
 from .entity import RohlikBarcodeEntity
@@ -23,14 +21,11 @@ async def async_setup_entry(
     async_add_entities([AddToCartSwitch(entry.runtime_data, "add_to_cart")])
 
 
-class AddToCartSwitch(RohlikBarcodeEntity, SwitchEntity, RestoreEntity):
-    """When off, known products are not added; teaching only links."""
+class AddToCartSwitch(RohlikBarcodeEntity, SwitchEntity):
+    """When off, known products are not added; teaching only links.
 
-    async def async_added_to_hass(self) -> None:
-        """Restore the last state."""
-        await super().async_added_to_hass()
-        if (last := await self.async_get_last_state()) is not None:
-            self.manager.adding_enabled = last.state != STATE_OFF
+    The state is kept with the household data, so it survives restarts.
+    """
 
     @property
     def is_on(self) -> bool:

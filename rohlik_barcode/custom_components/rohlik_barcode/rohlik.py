@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass
 import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 
 from .const import (
@@ -25,6 +26,10 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# HA-RohlikCZ refreshes the whole account before add_to_cart returns.
+ADD_TIMEOUT = 60
+SEARCH_TIMEOUT = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,10 +57,11 @@ class RohlikAccount:
         self._hass = hass
         self._entry = entry
 
-    def _resolve(self) -> ConfigEntry:
+    def _resolve(self, *, loaded: bool = True) -> ConfigEntry:
         """Return the linked HA-RohlikCZ entry, re-linking a re-added account.
 
-        Raises AccountUnavailable if the account is gone or not loaded.
+        Raises AccountUnavailable if the account is gone, or (with loaded=True)
+        not loaded.
         """
         hass = self._hass
         rohlik_entry = hass.config_entries.async_get_entry(self._entry.data[CONF_ROHLIK_ENTRY_ID])
@@ -72,7 +78,7 @@ class RohlikAccount:
             )
             raise AccountUnavailable("linked Rohlík account was removed")
         ir.async_delete_issue(hass, DOMAIN, ISSUE_ACCOUNT_MISSING)
-        if rohlik_entry.state is not ConfigEntryState.LOADED:
+        if loaded and rohlik_entry.state is not ConfigEntryState.LOADED:
             raise AccountUnavailable(f"Rohlík account is {rohlik_entry.state.value}")
         return rohlik_entry
 
@@ -93,22 +99,24 @@ class RohlikAccount:
     def shop(self) -> str:
         """Return the account's shop code, read now (it can be reconfigured).
 
-        Raises AccountUnavailable if the account is gone or not loaded.
+        Works while the account is not loaded. Raises AccountUnavailable if the
+        account is gone.
         """
         # Only the shop key is read; the rest of the entry holds credentials.
-        return self._resolve().data.get(ROHLIK_CONF_SITE) or DEFAULT_SHOP
+        return self._resolve(loaded=False).data.get(ROHLIK_CONF_SITE) or DEFAULT_SHOP
 
     async def add_to_cart(self, product_id: int, quantity: int) -> str | None:
         """Add a product. Return None on success, otherwise a failure reason."""
         try:
             entry_id = self._resolve().entry_id
-            response = await self._hass.services.async_call(
-                ROHLIK_DOMAIN,
-                "add_to_cart",
-                {"config_entry_id": entry_id, "product_id": product_id, "quantity": quantity},
-                blocking=True,
-                return_response=True,
-            )
+            async with asyncio.timeout(ADD_TIMEOUT):
+                response = await self._hass.services.async_call(
+                    ROHLIK_DOMAIN,
+                    "add_to_cart",
+                    {"config_entry_id": entry_id, "product_id": product_id, "quantity": quantity},
+                    blocking=True,
+                    return_response=True,
+                )
         except AccountUnavailable as err:
             _LOGGER.warning("Cannot add product %s: %s", product_id, err)
             return REASON_ACCOUNT_UNAVAILABLE
@@ -116,40 +124,47 @@ class RohlikAccount:
             # Also covers the action not being registered yet (ServiceNotFound).
             _LOGGER.warning("Cannot add product %s: %s", product_id, err)
             return REASON_ACCOUNT_UNAVAILABLE
-        except HomeAssistantError as err:
+        except TimeoutError:
+            _LOGGER.warning("Adding product %s timed out", product_id)
+            return REASON_ERROR
+        except Exception as err:  # noqa: BLE001 - any failure, e.g. vol.Invalid on a schema change
             _LOGGER.warning("Adding product %s failed: %s", product_id, err)
             return REASON_ERROR
 
-        # HA-RohlikCZ lists only the products the shop accepted.
+        # HA-RohlikCZ lists only the products whose request succeeded; a network
+        # failure there also shows up here as "refused".
         added = (response or {}).get("added_products") or []
         if product_id not in {int(pid) for pid in added}:
             _LOGGER.warning("The shop did not add product %s", product_id)
             return REASON_REFUSED
         return None
 
-    async def search(self, query: str, *, favourite: bool = False, limit: int = 3) -> list[Candidate]:
-        """Search the account's shop. Return [] on no results or any failure."""
+    async def search(
+        self, query: str, *, favourite: bool = False, limit: int = 3
+    ) -> list[Candidate] | None:
+        """Search the account's shop. Return [] if nothing matched, None on failure."""
         try:
             entry_id = self._resolve().entry_id
-            response = await self._hass.services.async_call(
+            async with asyncio.timeout(SEARCH_TIMEOUT):
+                response = await self._hass.services.async_call(
                 ROHLIK_DOMAIN,
                 "search_product",
-                {
-                    "config_entry_id": entry_id,
-                    "product_name": query,
-                    "limit": limit,
-                    "favourite": favourite,
-                },
-                blocking=True,
-                return_response=True,
-            )
-        except (AccountUnavailable, HomeAssistantError) as err:
-            _LOGGER.warning("Searching for %r failed: %s", query, err)
-            return []
+                    {
+                        "config_entry_id": entry_id,
+                        "product_name": query,
+                        "limit": limit,
+                        "favourite": favourite,
+                    },
+                    blocking=True,
+                    return_response=True,
+                )
+        except Exception as err:  # noqa: BLE001 - any failure means "no answer"
+            _LOGGER.warning("Searching for %r failed: %s", query, err or type(err).__name__)
+            return None
         if not response or "search_results" not in response:
             # HA-RohlikCZ returns {} when the request failed.
             _LOGGER.warning("Searching for %r failed", query)
-            return []
+            return None
         return [
             Candidate(
                 id=int(item["id"]),
@@ -158,5 +173,5 @@ class RohlikAccount:
                 price=item.get("price") or "",
             )
             for item in response["search_results"]
-            if item.get("id") is not None
+            if item.get("id") is not None and item.get("name")
         ]

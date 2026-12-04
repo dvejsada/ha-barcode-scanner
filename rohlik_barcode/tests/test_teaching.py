@@ -66,13 +66,20 @@ async def test_search_reply_then_choice_adds(
     assert rohlik.searches[-1]["product_name"] == "tužka"
     message = phone[-1]["message"]
     assert "1. Faber-Castell tužka · 1 ks · 19,90 Kč" in message
-    assert [a["title"] for a in phone[-1]["data"]["actions"]] == ["1", "2", "Search"]
+    actions = phone[-1]["data"]["actions"]
+    assert [a["title"] for a in actions] == ["1", "2", "Search"]
+    assert actions[1]["action"] == f"RHB_{pending_id}_222"
 
-    await _tap(hass, f"RHB_{pending_id}_2")
+    await _tap(hass, f"RHB_{pending_id}_222")
     assert rohlik.added == [(222, 1)]
     assert results[-1]["result"] == "added"
     assert results[-1]["source"] == "teaching"
-    assert phone[-1] == {"message": "clear_notification", "data": {"tag": f"rohlik_barcode_{pending_id}"}}
+    # The question is replaced by the outcome.
+    assert phone[-1] == {
+        "title": "Added to the cart",
+        "message": "Faber-Castell sada tužek",
+        "data": {"tag": f"rohlik_barcode_{pending_id}"},
+    }
     assert hass.states.get("sensor.rohlik_barcode_pending_products").state == "0"
 
     # The household mapping is used from now on.
@@ -102,8 +109,9 @@ async def test_repeat_unknown_scan_merges_quantity(
     assert phone[-1]["title"] == "Unknown product (×2)"
     pending_id = _pending_id(phone)
     await _tap(hass, f"RHB_{pending_id}_S", reply_text="tužka")
-    await _tap(hass, f"RHB_{pending_id}_1")
+    await _tap(hass, f"RHB_{pending_id}_111")
     assert rohlik.added == [(111, 2)]
+    assert phone[-1]["message"] == "Faber-Castell tužka (×2)"
 
 
 async def test_late_answer_links_without_adding(
@@ -115,9 +123,10 @@ async def test_late_answer_links_without_adding(
     pending_id = _pending_id(phone)
     await _tap(hass, f"RHB_{pending_id}_S", reply_text="tužka")
     freezer.tick(timedelta(hours=2))
-    await _tap(hass, f"RHB_{pending_id}_1")
+    await _tap(hass, f"RHB_{pending_id}_111")
     assert rohlik.added == []
     assert results[-1]["result"] == "linked"
+    assert phone[-1]["title"] == "Remembered, not added to the cart"
 
 
 async def test_paused_choice_links_without_adding(
@@ -133,14 +142,14 @@ async def test_paused_choice_links_without_adding(
     pending_id = _pending_id(phone)
     await _tap(hass, f"RHB_{pending_id}_S", reply_text="tužka")
     assert "remember" in phone[-1]["message"]
-    await _tap(hass, f"RHB_{pending_id}_1")
+    await _tap(hass, f"RHB_{pending_id}_111")
     assert rohlik.added == []
     assert results[-1]["result"] == "linked"
 
 
 @pytest.mark.parametrize(
     "action",
-    ["RHB_deadbeef_1", "RHB_{id}_9", "RHB_{id}_0", "RHB_{id}_x", "RHB_{id}", "OTHER_{id}_1"],
+    ["RHB_deadbeef_111", "RHB_{id}_1", "RHB_{id}_333", "RHB_{id}_x", "RHB_{id}", "OTHER_{id}_111"],
 )
 async def test_bad_actions_are_ignored(
     hass: HomeAssistant, setup: MockConfigEntry, rohlik: FakeRohlik, phone: list,
@@ -164,8 +173,8 @@ async def test_double_tap_resolves_once(
     await scan(hass, UNKNOWN_EAN)
     pending_id = _pending_id(phone)
     await _tap(hass, f"RHB_{pending_id}_S", reply_text="tužka")
-    hass.bus.async_fire("mobile_app_notification_action", {"action": f"RHB_{pending_id}_1"})
-    hass.bus.async_fire("mobile_app_notification_action", {"action": f"RHB_{pending_id}_2"})
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"RHB_{pending_id}_111"})
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"RHB_{pending_id}_222"})
     await hass.async_block_till_done()
     assert len(rohlik.added) == 1
 
@@ -193,7 +202,7 @@ async def test_pending_survives_restart(
     await _tap(hass, f"RHB_{pending_id}_S", reply_text="tužka")
     assert await hass.config_entries.async_reload(setup.entry_id)
     await hass.async_block_till_done()
-    await _tap(hass, f"RHB_{pending_id}_1")
+    await _tap(hass, f"RHB_{pending_id}_111")
     assert rohlik.added == [(111, 1)]
 
 
@@ -210,7 +219,10 @@ async def test_link_action_resolves_pending(
     )
     await hass.async_block_till_done()
     assert rohlik.added == [(333, 2)]
-    assert phone[-1] == {"message": "clear_notification", "data": {"tag": f"rohlik_barcode_{pending_id}"}}
+    assert phone[-1] == {
+        "title": "Added to the cart", "message": "#333 (×2)",
+        "data": {"tag": f"rohlik_barcode_{pending_id}"},
+    }
     assert hass.states.get("sensor.rohlik_barcode_pending_products").state == "0"
 
 
@@ -225,7 +237,7 @@ async def test_block_resolves_pending(
     assert results[-1]["result"] == "ignored"
 
 
-@pytest.mark.parametrize("options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["phone"]}])
+@pytest.mark.parametrize("options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["mobile_app_phone"]}])
 async def test_open_food_facts_suggestions(
     hass: HomeAssistant, setup: MockConfigEntry, rohlik: FakeRohlik, phone: list,
     aioclient_mock: AiohttpClientMocker,
@@ -253,13 +265,13 @@ async def test_open_food_facts_suggestions(
 
     # A second unknown scan of the same EAN within the cache period makes no new request.
     pending_id = _pending_id(phone)
-    await _tap(hass, f"RHB_{pending_id}_1")
+    await _tap(hass, f"RHB_{pending_id}_222")
     await hass.services.async_call(DOMAIN, "unlink", {"barcode": UNKNOWN_EAN}, blocking=True)
     await scan(hass, UNKNOWN_EAN)
     assert aioclient_mock.call_count == 1
 
 
-@pytest.mark.parametrize("options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["phone"]}])
+@pytest.mark.parametrize("options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["mobile_app_phone"]}])
 async def test_open_food_facts_down(
     hass: HomeAssistant, setup: MockConfigEntry, rohlik: FakeRohlik, phone: list,
     aioclient_mock: AiohttpClientMocker,
@@ -290,6 +302,6 @@ async def test_answer_after_shop_change_links_without_adding(
     pending_id = _pending_id(phone)
     await _tap(hass, f"RHB_{pending_id}_S", reply_text="tužka")
     hass.config_entries.async_update_entry(rohlik.entry, data={"site": "de"})
-    await _tap(hass, f"RHB_{pending_id}_1")
+    await _tap(hass, f"RHB_{pending_id}_111")
     assert rohlik.added == []
     assert (results[-1]["result"], results[-1]["shop"]) == ("linked", "cz")

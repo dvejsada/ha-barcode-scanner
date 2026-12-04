@@ -27,7 +27,7 @@ Checked against the live shops and the code on 2026-12-04.
 2. **The EAN is the only identifier shared across shops, but Rohlík cannot search by it.** Searching an EAN finds nothing; the product detail endpoint has no EAN.
 3. **Open Food Facts knows most products, not their Rohlík IDs.** It named 11 of the 15 mapped EANs, some only in English ("Miil | Butter").
 4. **HA-RohlikCZ's actions return data.** `rohlikcz.add_to_cart` and `rohlikcz.search_product` support responses and take `config_entry_id` (`custom_components/rohlikcz/services.py:175-232`).
-5. **`rohlikcz.add_to_cart` doesn't fail when the shop refuses a product.** It returns `{"added_products": [<ids>]}` with only the IDs whose request succeeded (`rohlik_api/services/cart.py:62-69`). It does raise when the account is not loaded (`ServiceValidationError`) or the request fails (`HomeAssistantError`).
+5. **`rohlikcz.add_to_cart` doesn't fail when the shop refuses a product.** It returns `{"added_products": [<ids>]}` with only the IDs whose request succeeded (`rohlik_api/services/cart.py:62-69`). A failed request to the shop (network error, HTTP error) is swallowed the same way, so it too looks like a refusal. It raises only when the account is not loaded (`ServiceValidationError`) or on an unexpected error (`HomeAssistantError`).
 6. **The account's shop is `entry.data["site"]`**, missing meaning `cz` (`const.py:19-28`). The reconfigure flow can change it (`config_flow.py:181-217`), so it must be read on every scan.
 7. **HA-RohlikCZ's actions exist only after its first successful refresh** (`__init__.py:79-85`), and an account reloads whenever its options change (`__init__.py:118-125`).
 8. **`rohlikcz.add_to_cart` refreshes the whole account (11 requests) before it returns** (`hub.py:1283`, `rohlik_api/client.py:234-247`).
@@ -70,13 +70,15 @@ Seeded with the 15 `cz` mappings from HA-RohlikCZ's `barcode_to_product_id.json`
 {
   "mappings": {"cz": {"8595643813046": {"id": 1462148, "name": "Miil Máslo 82%", "source": "notification", "created": "…"}}},
   "blocked": {"cz": ["8594000000000"]},
-  "pending": {"a1b2c3d4": {"shop": "cz", "ean": "…", "quantity": 1, "scanned_at": "…", "candidates": […]}}
+  "pending": {"a1b2c3d4e5f60718": {"shop": "cz", "ean": "…", "quantity": 1, "scanned_at": "…", "adding": true, "searched": true, "hint": "…", "candidates": […]}},
+  "adding_enabled": true
 }
 ```
 
 - Lookup order: household mapping → household block → built-in. A household can override or block a built-in mapping.
 - No usage counters: they would record purchase habits for no feature.
-- Pending scans are stored, so a restart doesn't orphan notifications already on phones.
+- Pending scans are stored, so a restart doesn't orphan notifications already on phones. A pending scan whose first search hadn't finished is searched again on start.
+- The database belongs to the domain, not the config entry: it is loaded once and survives reloads, so a reload in the middle of a tap can't lose a mapping.
 
 ### 4.4 Barcodes
 
@@ -128,8 +130,8 @@ Bus event `rohlik_barcode_scan` and an event entity **Scan** with the same data:
 | Field | Description |
 |---|---|
 | `result` | `added`, `add_failed`, `unknown`, `linked`, `ignored`, `paused`, `invalid`, `unsupported` |
-| `reason` | for `add_failed`: `refused`, `account_unavailable`, `error` |
-| `barcode`, `ean`, `shop` | the scan |
+| `reason` | for `add_failed`: `refused` (includes a failed request, fact 5), `account_unavailable`, `error` |
+| `barcode`, `ean`, `shop` | the scan; `None` for `invalid`, so private QR content (Wi-Fi passwords) isn't recorded |
 | `product_id`, `product_name`, `quantity` | when known |
 | `source` | `scan`, `action`, `teaching` |
 
@@ -139,7 +141,7 @@ Bus event `rohlik_barcode_scan` and an event entity **Scan** with the same data:
 
 ### 6.1 Pending scans
 
-An unknown scan creates a pending scan keyed by (shop, EAN), with a random ID. Scanning the same unknown product again adds to its quantity instead of creating another. Pending scans expire after 24 hours.
+An unknown scan creates a pending scan keyed by (shop, EAN), with a random ID. Scanning the same unknown product again within 15 minutes adds to its quantity (capped at 99) instead of creating another; a later scan restarts the quantity, because the earlier one may already be in an ordered cart. Pending scans expire after 24 hours. Scans are processed one at a time, in order.
 
 ### 6.2 Candidates
 
@@ -160,9 +162,11 @@ Sent to the notify actions chosen in the options (any `notify.*` action, includi
 
 - Buttons are short (`1`, `2`) because long product names are cut off; the details are in the text.
 - **Search** is a text-reply action: the household types a name, the integration searches it and updates the same notification with new candidates. This covers products Open Food Facts doesn't know.
-- Action IDs are `RHB_<pending id>_<choice>`. The choice is a candidate index, checked against the stored candidates, never a product ID taken from the event.
-- Choosing a candidate saves the household mapping and, if **Add to cart** is on and the last scan of it was less than 15 minutes ago, adds the pending quantity to the cart (`added`). Otherwise it links only (`linked`), so a tap hours later doesn't add to a cart that may already be ordered.
-- Resolving a pending scan clears its notification on every target. A tap on a resolved or expired scan does nothing.
+- Action IDs are `RHB_<pending id>_<choice>`. The choice is the candidate's product ID, accepted only if it is one of the stored candidates. Not an index: a phone may still show an older list after a new Search, and an index would then pick a different product. A tap on a product no longer offered does nothing.
+- Choosing a candidate saves the household mapping and, if **Add to cart** is on and the last scan of it was less than 15 minutes ago, adds the pending quantity to the cart (`added`). Otherwise it links only (`linked`), so a tap hours later doesn't add to a cart that may already be ordered. **Add to cart** is judged twice: it must have been on when the product was scanned and still be on at the tap. The mapping is saved before anything is awaited, so a scan arriving meanwhile already finds it.
+- After a tap, the notification is replaced (same tag) by the outcome: "Added to the cart", "Remembered, not added to the cart" or "Remembered, but it could not be added". Resolving a pending scan any other way (action, block, expiry) clears it with `clear_notification`, sent only to `mobile_app_*` targets: other notify services would deliver the literal text.
+- A failed Search keeps the earlier candidates and says the search failed. An older search finishing after a newer one is discarded.
+- A Search reply is cut to 100 characters. A tap on a resolved or expired scan does nothing.
 - Notification text is English or Czech, following Home Assistant's language.
 
 ### 6.4 Without a phone
@@ -177,7 +181,7 @@ One device, "Rohlík Barcode":
 
 - **Scan** event entity, event types as in 5.4.
 - **Pending products** sensor.
-- **Add to cart** switch, restored across restarts. When off, known products are not added (`paused`); teaching still works and links without adding.
+- **Add to cart** switch, its state kept in the Store. When off, known products are not added (`paused`); teaching still works and links without adding.
 
 ## 8. Configuration
 
@@ -188,7 +192,7 @@ One config entry (`single_config_entry`).
 
 ## 9. Built-in database maintenance
 
-- Contributions arrive as pull requests to `data/products.json`. Exporting a household's mappings is manual: copy them from the Store or the Pending sensor's history. A public pull request reveals what a household buys, which the README says.
+- Contributions arrive as pull requests to `data/products.json`. Exporting a household's mappings is manual: copy them from `.storage/rohlik_barcode` (the Pending sensor's attributes are not recorded, so its history has nothing to copy). A public pull request reveals what a household buys, which the README says.
 - A test validates the file: check digits, integer IDs, known shop codes, no duplicate EANs.
 - Later: CI checks each contributed (shop, ID) against the shop's product cards and its name against the EAN's Open Food Facts name.
 

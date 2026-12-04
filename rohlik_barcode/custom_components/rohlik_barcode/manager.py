@@ -25,6 +25,8 @@ from .const import (
     CONF_OPEN_FOOD_FACTS,
     DOMAIN,
     MAX_CANDIDATES,
+    MAX_QUANTITY,
+    MAX_REPLY_LENGTH,
     MOBILE_APP_ACTION_EVENT,
     PENDING_EXPIRY,
     REASON_ACCOUNT_UNAVAILABLE,
@@ -56,21 +58,27 @@ SEARCH_CHOICE = "S"
 TEXTS = {
     "en": {
         "title": "Unknown product",
-        "off": "Open Food Facts",
         "pick_add": "Tap a number to add it, or Search to look it up by name.",
         "pick_link": "Tap a number to remember it, or Search to look it up by name.",
         "none": "No match found. Tap Search and type the product name.",
+        "search_failed": "The search failed. Try again.",
         "search": "Search",
         "placeholder": "Product name",
+        "added": "Added to the cart",
+        "linked": "Remembered, not added to the cart",
+        "add_failed": "Remembered, but it could not be added to the cart",
     },
     "cs": {
         "title": "Neznámý výrobek",
-        "off": "Open Food Facts",
         "pick_add": "Klepněte na číslo pro přidání do košíku, nebo na Hledat a napište název.",
         "pick_link": "Klepněte na číslo pro zapamatování, nebo na Hledat a napište název.",
         "none": "Nic nenalezeno. Klepněte na Hledat a napište název výrobku.",
+        "search_failed": "Hledání se nepovedlo. Zkuste to znovu.",
         "search": "Hledat",
         "placeholder": "Název výrobku",
+        "added": "Přidáno do košíku",
+        "linked": "Zapamatováno, do košíku nepřidáno",
+        "add_failed": "Zapamatováno, ale do košíku se přidat nepodařilo",
     },
 }
 
@@ -80,7 +88,7 @@ class ScanResult:
     """The outcome of one scan or teaching step."""
 
     result: str
-    barcode: str
+    barcode: str | None
     source: str
     ean: str | None = None
     shop: str | None = None
@@ -95,7 +103,7 @@ class ScanResult:
 
 
 class BarcodeManager:
-    """Owns the scan queue, the teaching flow and their state."""
+    """Owns the scan order, the teaching flow and their state."""
 
     def __init__(
         self,
@@ -112,13 +120,22 @@ class BarcodeManager:
         self._off = open_food_facts
         # asyncio.Lock wakes waiters in order, so scans are handled one at a time, in order.
         self._lock = asyncio.Lock()
-        self._searching: set[str] = set()
-        self.adding_enabled = True
+        # Latest search per pending scan; an older search finishing later is discarded.
+        self._search_generation: dict[str, int] = {}
+
+    @property
+    def adding_enabled(self) -> bool:
+        """Whether scans add products to the cart."""
+        return self.database.adding_enabled
+
+    @adding_enabled.setter
+    def adding_enabled(self, value: bool) -> None:
+        self.database.adding_enabled = value
 
     # Lifecycle
 
     async def async_start(self) -> None:
-        """Listen for scans and notification replies."""
+        """Listen for scans and notification replies; resume interrupted work."""
         entry = self.entry
         entry.async_on_unload(self.hass.bus.async_listen(SCANNER_EVENT, self._on_scanner_event))
         entry.async_on_unload(
@@ -127,7 +144,11 @@ class BarcodeManager:
         entry.async_on_unload(
             async_track_time_interval(self.hass, self._async_expire, timedelta(hours=1))
         )
-        await self._async_expire()
+        entry.async_create_task(self.hass, self._async_expire(), f"{DOMAIN}_expire")
+        # A restart during the first search left no notification: search again.
+        for pending_id, item in list(self.database.pending.items()):
+            if not item.get("searched"):
+                self._start_search(pending_id, None)
 
     # Input
 
@@ -152,38 +173,40 @@ class BarcodeManager:
             try:
                 await self._process(barcode, quantity, source)
             except Exception:
-                _LOGGER.exception("Processing barcode %r failed", barcode)
+                _LOGGER.exception("Processing a barcode failed")
 
     async def _process(self, raw: str, quantity: int, source: str) -> None:
         code = normalize(raw)
         if code.kind is BarcodeKind.INVALID:
-            self._fire(ScanResult(RESULT_INVALID, raw, source, quantity=quantity))
-            return
-        if code.kind is BarcodeKind.UNSUPPORTED:
-            _LOGGER.info("Barcode %s is an in-store or restricted code", code.ean)
-            self._fire(ScanResult(RESULT_UNSUPPORTED, raw, source, ean=code.ean, quantity=quantity))
+            # Not a product barcode, and possibly private (a Wi-Fi QR code, say):
+            # its content is not passed on.
+            self._fire(ScanResult(RESULT_INVALID, None, source, quantity=quantity))
             return
         ean = code.ean
         assert ean is not None
+        if code.kind is BarcodeKind.UNSUPPORTED:
+            _LOGGER.info("Barcode %s is an in-store or restricted code", ean)
+            self._fire(ScanResult(RESULT_UNSUPPORTED, ean, source, ean=ean, quantity=quantity))
+            return
 
         try:
             shop = self.account.shop()
         except AccountUnavailable:
             self._fire(
                 ScanResult(
-                    RESULT_ADD_FAILED, raw, source, ean=ean, quantity=quantity,
+                    RESULT_ADD_FAILED, ean, source, ean=ean, quantity=quantity,
                     reason=REASON_ACCOUNT_UNAVAILABLE,
                 )
             )
             return
 
         found = self.database.lookup(shop, ean)
-        result = ScanResult(RESULT_UNKNOWN, raw, source, ean=ean, shop=shop, quantity=quantity)
+        result = ScanResult(RESULT_UNKNOWN, ean, source, ean=ean, shop=shop, quantity=quantity)
         if found.blocked:
             result.result = RESULT_IGNORED
         elif found.product is not None:
             result.product_id = found.product.id
-            result.product_name = found.product.name
+            result.product_name = found.product.name or None
             if not self.adding_enabled:
                 result.result = RESULT_PAUSED
             elif (reason := await self.account.add_to_cart(found.product.id, quantity)) is None:
@@ -192,34 +215,41 @@ class BarcodeManager:
                 result.result = RESULT_ADD_FAILED
                 result.reason = reason
         else:
-            self._start_teaching(shop, ean, raw, quantity)
+            self._start_teaching(shop, ean, quantity)
         self._fire(result)
 
     # Teaching
 
-    def _start_teaching(self, shop: str, ean: str, raw: str, quantity: int) -> None:
-        now = dt_util.utcnow().isoformat()
+    def _start_teaching(self, shop: str, ean: str, quantity: int) -> None:
+        now = dt_util.utcnow()
         if (pending_id := self.database.find_pending(shop, ean)) is not None:
             item = dict(self.database.pending[pending_id])
-            item["quantity"] += quantity
-            item["scanned_at"] = now
+            previous = dt_util.parse_datetime(item["scanned_at"])
+            if previous is not None and now - previous <= ADD_WINDOW:
+                quantity += item["quantity"]
+            # Otherwise the earlier scans may already be in an ordered cart: start over.
+            item["quantity"] = min(quantity, MAX_QUANTITY)
+            item["scanned_at"] = now.isoformat()
+            item["adding"] = self.adding_enabled
             self.database.put_pending(pending_id, item)
             self._changed()
-            if pending_id not in self._searching:
+            if item.get("searched"):
                 self.entry.async_create_task(
                     self.hass, self._async_notify(pending_id), f"{DOMAIN}_notify"
                 )
             return
 
-        pending_id = secrets.token_hex(4)
+        pending_id = secrets.token_hex(8)
         self.database.put_pending(
             pending_id,
             {
                 "shop": shop,
                 "ean": ean,
-                "barcode": raw,
-                "quantity": quantity,
-                "scanned_at": now,
+                "quantity": min(quantity, MAX_QUANTITY),
+                "scanned_at": now.isoformat(),
+                # Whether the scan happened with Add to cart on.
+                "adding": self.adding_enabled,
+                "searched": False,
                 "hint": None,
                 "candidates": [],
             },
@@ -228,35 +258,46 @@ class BarcodeManager:
         self._start_search(pending_id, None)
 
     def _start_search(self, pending_id: str, query: str | None) -> None:
-        self._searching.add(pending_id)
+        generation = self._search_generation.get(pending_id, 0) + 1
+        self._search_generation[pending_id] = generation
         self.entry.async_create_task(
-            self.hass, self._async_find_candidates(pending_id, query), f"{DOMAIN}_search"
+            self.hass,
+            self._async_find_candidates(pending_id, query, generation),
+            f"{DOMAIN}_search",
         )
 
-    async def _async_find_candidates(self, pending_id: str, query: str | None) -> None:
-        """Find candidates (outside the scan worker) and notify the household."""
+    async def _async_find_candidates(
+        self, pending_id: str, query: str | None, generation: int
+    ) -> None:
+        """Find candidates (outside the scan order) and notify the household."""
+        item = self.database.pending.get(pending_id)
+        if item is None:
+            return
+        failed = False
         try:
-            item = self.database.pending.get(pending_id)
-            if item is None:
-                return
-            hint = item.get("hint")
             if query:
-                candidates = await self.account.search(query, limit=MAX_CANDIDATES)
-                hint = query
+                found = await self.account.search(query, limit=MAX_CANDIDATES)
+                failed = found is None
+                candidates, hint = (found or []), query
             else:
                 candidates, hint = await self._suggest(item["shop"], item["ean"])
+        except Exception:
+            _LOGGER.exception("Finding products for %s failed", item["ean"])
+            candidates, hint, failed = [], None, bool(query)
 
-            item = self.database.pending.get(pending_id)
-            if item is None:  # resolved while searching
-                return
-            self.database.put_pending(
-                pending_id,
-                {**item, "hint": hint, "candidates": [c.as_dict() for c in candidates]},
-            )
-            self._changed()
-        finally:
-            self._searching.discard(pending_id)
-        await self._async_notify(pending_id)
+        if self._search_generation.get(pending_id) != generation:
+            return  # a newer search was started
+        item = self.database.pending.get(pending_id)
+        if item is None:
+            return  # resolved while searching
+        updated = {**item, "searched": True}
+        if not failed:
+            # A failed search keeps the earlier candidates.
+            updated["hint"] = hint
+            updated["candidates"] = [c.as_dict() for c in candidates]
+        self.database.put_pending(pending_id, updated)
+        self._changed()
+        await self._async_notify(pending_id, search_failed=failed)
 
     async def _suggest(self, shop: str, ean: str) -> tuple[list[Candidate], str | None]:
         """Suggest Rohlík products from the Open Food Facts name."""
@@ -269,12 +310,13 @@ class BarcodeManager:
         queries = list(dict.fromkeys(q for q in (product.label, product.name, product.brand) if q))
         found: dict[int, Candidate] = {}
         # Favourites rank first: a product scanned at home was probably bought before.
-        for candidate in await self.account.search(queries[0], favourite=True, limit=MAX_CANDIDATES):
+        favourites = await self.account.search(queries[0], favourite=True, limit=MAX_CANDIDATES)
+        for candidate in favourites or []:
             found.setdefault(candidate.id, candidate)
         for query in queries:
             if len(found) >= MAX_CANDIDATES:
                 break
-            for candidate in await self.account.search(query, limit=MAX_CANDIDATES):
+            for candidate in await self.account.search(query, limit=MAX_CANDIDATES) or []:
                 found.setdefault(candidate.id, candidate)
         return list(found.values())[:MAX_CANDIDATES], product.label
 
@@ -293,16 +335,16 @@ class BarcodeManager:
 
         if choice == SEARCH_CHOICE:
             text = event.data.get("reply_text") or event.data.get("textInput")
-            if isinstance(text, str) and text.strip():
-                self._start_search(pending_id, text.strip())
+            if isinstance(text, str) and (text := text.strip()[:MAX_REPLY_LENGTH]):
+                self._start_search(pending_id, text)
             return
-        if not choice.isdigit():
+        # The choice is a product ID, accepted only if it is one of the candidates
+        # stored now: a tap on an outdated list can only pick a product still offered.
+        chosen = next(
+            (c for c in item.get("candidates") or [] if str(c["id"]) == choice), None
+        )
+        if chosen is None:
             return
-        index = int(choice) - 1
-        candidates = item.get("candidates") or []
-        if not 0 <= index < len(candidates):
-            return
-        chosen = candidates[index]
         self.entry.async_create_task(
             self.hass,
             self.async_resolve(pending_id, Product(int(chosen["id"]), chosen["name"]), None),
@@ -314,25 +356,28 @@ class BarcodeManager:
     ) -> ScanResult | None:
         """Link a pending scan's EAN to a product, and add it to the cart if due.
 
-        With add=None the product is added only if adding is on and the last scan
-        was recent; True/False force the choice (still never in another shop).
+        With add=None the product is added only if the scan was made with Add to
+        cart on, it is still on, and the scan was recent; True/False force the
+        choice. It is never added in a shop other than the scan's.
         """
         item = self.database.pop_pending(pending_id)
         if item is None:
             return None
-        self._changed()
-        await self._async_clear_notification(pending_id)
-
+        self._search_generation.pop(pending_id, None)
         shop, ean = item["shop"], item["ean"]
+        # Saved before anything is awaited, so a scan or reload meanwhile sees it.
         self.database.link(shop, ean, product, source)
+        self._changed()
+
         result = ScanResult(
-            RESULT_LINKED, item["barcode"], source, ean=ean, shop=shop,
-            product_id=product.id, product_name=product.name, quantity=item["quantity"],
+            RESULT_LINKED, ean, source, ean=ean, shop=shop, product_id=product.id,
+            product_name=product.name or None, quantity=item["quantity"],
         )
         if add is None:
             scanned_at = dt_util.parse_datetime(item["scanned_at"])
             add = (
-                self.adding_enabled
+                item.get("adding", True)
+                and self.adding_enabled
                 and scanned_at is not None
                 and dt_util.utcnow() - scanned_at <= ADD_WINDOW
             )
@@ -343,6 +388,7 @@ class BarcodeManager:
                 result.result = RESULT_ADD_FAILED
                 result.reason = reason
         self._fire(result)
+        await self._async_notify_outcome(pending_id, result)
         return result
 
     def _current_shop(self) -> str | None:
@@ -357,6 +403,7 @@ class BarcodeManager:
             scanned_at = dt_util.parse_datetime(item.get("scanned_at") or "")
             if scanned_at is None or now - scanned_at > PENDING_EXPIRY:
                 self.database.pop_pending(pending_id)
+                self._search_generation.pop(pending_id, None)
                 self._changed()
                 await self._async_clear_notification(pending_id)
 
@@ -390,9 +437,8 @@ class BarcodeManager:
             if result is not None:
                 return result
 
-        product = Product(product_id, "")
-        self.database.link(shop, ean, product, SOURCE_ACTION)
-        result = ScanResult(RESULT_LINKED, barcode, SOURCE_ACTION, ean=ean, shop=shop, product_id=product_id)
+        self.database.link(shop, ean, Product(product_id, ""), SOURCE_ACTION)
+        result = ScanResult(RESULT_LINKED, ean, SOURCE_ACTION, ean=ean, shop=shop, product_id=product_id)
         if add:
             if (reason := await self.account.add_to_cart(product_id, 1)) is None:
                 result.result = RESULT_ADDED
@@ -409,6 +455,7 @@ class BarcodeManager:
         self.database.block(shop, ean)
         if (pending_id := self.database.find_pending(shop, ean)) is not None:
             self.database.pop_pending(pending_id)
+            self._search_generation.pop(pending_id, None)
             self._changed()
             await self._async_clear_notification(pending_id)
 
@@ -425,10 +472,9 @@ class BarcodeManager:
     def _targets(self) -> list[str]:
         return [t.removeprefix("notify.") for t in self.entry.options.get(CONF_NOTIFY) or []]
 
-    async def _async_notify(self, pending_id: str) -> None:
+    async def _async_notify(self, pending_id: str, *, search_failed: bool = False) -> None:
         item = self.database.pending.get(pending_id)
-        targets = self._targets()
-        if item is None or not targets:
+        if item is None or not self._targets():
             return
         texts = self._texts()
         title = texts["title"] + (f" (×{item['quantity']})" if item["quantity"] > 1 else "")
@@ -437,14 +483,16 @@ class BarcodeManager:
         lines = [header]
         for number, c in enumerate(candidates, start=1):
             lines.append(" · ".join(p for p in (f"{number}. {c['name']}", c["amount"], c["price"]) if p))
-        if candidates:
-            lines.append(texts["pick_add"] if self.adding_enabled else texts["pick_link"])
+        if search_failed:
+            lines.append(texts["search_failed"])
+        elif candidates:
+            lines.append(texts["pick_add"] if item.get("adding", True) else texts["pick_link"])
         else:
             lines.append(texts["none"])
 
         actions: list[dict[str, str]] = [
-            {"action": f"{ACTION_PREFIX}_{pending_id}_{n}", "title": str(n)}
-            for n in range(1, len(candidates) + 1)
+            {"action": f"{ACTION_PREFIX}_{pending_id}_{c['id']}", "title": str(number)}
+            for number, c in enumerate(candidates, start=1)
         ]
         actions.append(
             {
@@ -456,24 +504,42 @@ class BarcodeManager:
             }
         )
         await self._async_send(
+            self._targets(),
             {
                 "title": title,
                 "message": "\n".join(lines),
                 "data": {"tag": self._tag(pending_id), "actions": actions},
-            }
+            },
+        )
+
+    async def _async_notify_outcome(self, pending_id: str, result: ScanResult) -> None:
+        """Replace the question with what happened (same tag on the Companion app)."""
+        if not self._targets():
+            return
+        name = result.product_name or f"#{result.product_id}"
+        quantity = f" (×{result.quantity})" if result.quantity > 1 else ""
+        await self._async_send(
+            self._targets(),
+            {
+                "title": self._texts()[result.result],
+                "message": f"{name}{quantity}",
+                "data": {"tag": self._tag(pending_id)},
+            },
         )
 
     async def _async_clear_notification(self, pending_id: str) -> None:
-        if self._targets():
+        # clear_notification is a Companion app command; other notify services
+        # would show it as text.
+        if targets := [t for t in self._targets() if t.startswith("mobile_app_")]:
             await self._async_send(
-                {"message": "clear_notification", "data": {"tag": self._tag(pending_id)}}
+                targets, {"message": "clear_notification", "data": {"tag": self._tag(pending_id)}}
             )
 
-    async def _async_send(self, data: dict[str, Any]) -> None:
-        for target in self._targets():
+    async def _async_send(self, targets: list[str], data: dict[str, Any]) -> None:
+        for target in targets:
             try:
                 await self.hass.services.async_call("notify", target, data, blocking=True)
-            except HomeAssistantError as err:
+            except Exception as err:  # noqa: BLE001 - a broken target must not stop the flow
                 _LOGGER.warning("Sending a notification with notify.%s failed: %s", target, err)
 
     @staticmethod

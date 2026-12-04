@@ -75,13 +75,13 @@ async def rohlik(hass: HomeAssistant) -> FakeRohlik:
 
 @pytest.fixture
 def phone(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Notifications sent to notify.phone."""
+    """Notifications sent to notify.mobile_app_phone (a Companion app)."""
     sent: list[dict[str, Any]] = []
 
     async def notify(call: ServiceCall) -> None:
         sent.append(dict(call.data))
 
-    hass.services.async_register("notify", "phone", notify)
+    hass.services.async_register("notify", "mobile_app_phone", notify)
     return sent
 
 
@@ -96,7 +96,7 @@ def results(hass: HomeAssistant) -> list[dict[str, Any]]:
 @pytest.fixture
 def options() -> dict[str, Any]:
     """Options of the integration's entry; tests may change them before setup."""
-    return {CONF_OPEN_FOOD_FACTS: False, CONF_DEVICES: [], CONF_NOTIFY: ["phone"]}
+    return {CONF_OPEN_FOOD_FACTS: False, CONF_DEVICES: [], CONF_NOTIFY: ["mobile_app_phone"]}
 
 
 @pytest.fixture

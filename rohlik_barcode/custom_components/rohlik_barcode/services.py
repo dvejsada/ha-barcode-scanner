@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN, SOURCE_ACTION
+from .const import DOMAIN, MAX_QUANTITY, SOURCE_ACTION
 
 if TYPE_CHECKING:
     from .manager import BarcodeManager
@@ -25,7 +25,7 @@ BARCODE_SCHEMA = vol.Schema({vol.Required(ATTR_BARCODE): cv.string})
 PROCESS_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_BARCODE): cv.string,
-        vol.Optional(ATTR_QUANTITY, default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+        vol.Optional(ATTR_QUANTITY, default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_QUANTITY)),
     }
 )
 LINK_SCHEMA = vol.Schema(

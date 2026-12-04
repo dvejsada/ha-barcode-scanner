@@ -49,32 +49,39 @@ class OpenFoodFacts:
             if now - stored_at < (OFF_CACHE_HIT if product else OFF_CACHE_MISS):
                 return product
 
-        product = await self._fetch(ean, language)
+        try:
+            product = await self._fetch(ean, language)
+        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
+            # Failures are not cached: the next scan tries again.
+            _LOGGER.debug("Open Food Facts lookup of %s failed: %s", ean, err)
+            return None
         self._cache[key] = (now, product)
         return product
 
     async def _fetch(self, ean: str, language: str) -> OffProduct | None:
+        """Return the product, or None if Open Food Facts doesn't know it."""
         session = async_get_clientsession(self._hass)
         fields = f"product_name,product_name_{language},brands"
-        try:
-            async with asyncio.timeout(OFF_TIMEOUT):
-                response = await session.get(
-                    OFF_URL.format(ean=ean),
-                    params={"fields": fields},
-                    headers={"User-Agent": OFF_USER_AGENT},
-                )
-                if response.status == 404:
-                    return None
-                response.raise_for_status()
-                data = await response.json(content_type=None)
-        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
-            _LOGGER.debug("Open Food Facts lookup of %s failed: %s", ean, err)
-            return None
+        async with (
+            asyncio.timeout(OFF_TIMEOUT),
+            session.get(
+                OFF_URL.format(ean=ean),
+                params={"fields": fields},
+                headers={"User-Agent": OFF_USER_AGENT},
+            ) as response,
+        ):
+            if response.status == 404:
+                return None
+            response.raise_for_status()
+            data = await response.json(content_type=None)
 
-        if data.get("status") != 1 or not (product := data.get("product")):
+        if not isinstance(data, dict):
+            raise ValueError("unexpected response")
+        product = data.get("product")
+        if data.get("status") != 1 or not isinstance(product, dict):
             return None
-        name = (product.get(f"product_name_{language}") or product.get("product_name") or "").strip()
-        brand = (product.get("brands") or "").split(",")[0].strip()
+        name = str(product.get(f"product_name_{language}") or product.get("product_name") or "").strip()
+        brand = str(product.get("brands") or "").split(",")[0].strip()
         if not name and not brand:
             return None
         return OffProduct(name=name, brand=brand)

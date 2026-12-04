@@ -62,6 +62,8 @@ PENDING_EXPIRY: Final = timedelta(hours=24)
 # A notification answered later than this links the product without adding it.
 ADD_WINDOW: Final = timedelta(minutes=15)
 MAX_CANDIDATES: Final = 2
+MAX_QUANTITY: Final = 99
+MAX_REPLY_LENGTH: Final = 100
 
 # Open Food Facts: product name language for each shop.
 SHOP_LANGUAGE: Final = {"cz": "cs", "de": "de", "at": "de", "hu": "hu", "ro": "ro"}

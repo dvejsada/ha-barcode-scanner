@@ -36,14 +36,16 @@ async def test_create_entry(hass: HomeAssistant, rohlik: FakeRohlik, phone: list
         {
             CONF_ROHLIK_ENTRY_ID: rohlik.entry.entry_id,
             CONF_OPEN_FOOD_FACTS: False,
-            CONF_NOTIFY: ["phone"],
+            CONF_NOTIFY: ["mobile_app_phone"],
         },
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {
         CONF_ROHLIK_ENTRY_ID: rohlik.entry.entry_id, CONF_ROHLIK_UNIQUE_ID: "42",
     }
-    assert result["options"] == {CONF_OPEN_FOOD_FACTS: False, CONF_DEVICES: [], CONF_NOTIFY: ["phone"]}
+    assert result["options"] == {
+        CONF_OPEN_FOOD_FACTS: False, CONF_DEVICES: [], CONF_NOTIFY: ["mobile_app_phone"],
+    }
     await hass.async_block_till_done()
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     assert entry.state is ConfigEntryState.LOADED

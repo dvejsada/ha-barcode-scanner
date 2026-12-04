@@ -49,7 +49,12 @@ class BarcodeDatabase:
     def __init__(self, hass: HomeAssistant, builtin: dict[str, dict[str, Product]]) -> None:
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._builtin = builtin
-        self._data: dict[str, Any] = {"mappings": {}, "blocked": {}, "pending": {}}
+        self._data: dict[str, Any] = {
+            "mappings": {},
+            "blocked": {},
+            "pending": {},
+            "adding_enabled": True,
+        }
 
     async def async_load(self) -> None:
         """Load the household data."""
@@ -58,6 +63,7 @@ class BarcodeDatabase:
                 "mappings": stored.get("mappings", {}),
                 "blocked": stored.get("blocked", {}),
                 "pending": stored.get("pending", {}),
+                "adding_enabled": stored.get("adding_enabled", True),
             }
 
     def _save(self) -> None:
@@ -66,6 +72,20 @@ class BarcodeDatabase:
     async def async_flush(self) -> None:
         """Write pending changes now (on unload)."""
         await self._store.async_save(self._data)
+
+    async def async_remove(self) -> None:
+        """Delete the household data (when the integration is removed)."""
+        await self._store.async_remove()
+
+    @property
+    def adding_enabled(self) -> bool:
+        """Whether scans add products to the cart (the Add to cart switch)."""
+        return bool(self._data["adding_enabled"])
+
+    @adding_enabled.setter
+    def adding_enabled(self, value: bool) -> None:
+        self._data["adding_enabled"] = value
+        self._save()
 
     # Lookup: household mapping, then household block, then built-in.
 

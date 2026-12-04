@@ -29,18 +29,17 @@ from .const import (
 )
 
 
-def _options_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> dict[vol.Marker, Any]:
+def _options_schema(hass: HomeAssistant) -> dict[vol.Marker, Any]:
+    """Options fields. Values are suggested, not defaulted, so a cleared field stays cleared."""
     notify_services = sorted(
         name for name in hass.services.async_services_for_domain("notify") if name != "send_message"
     )
     return {
-        vol.Required(
-            CONF_OPEN_FOOD_FACTS, default=defaults.get(CONF_OPEN_FOOD_FACTS, True)
-        ): BooleanSelector(),
-        vol.Optional(CONF_DEVICES, default=defaults.get(CONF_DEVICES, [])): DeviceSelector(
+        vol.Required(CONF_OPEN_FOOD_FACTS, default=True): BooleanSelector(),
+        vol.Optional(CONF_DEVICES): DeviceSelector(
             DeviceSelectorConfig(integration="esphome", multiple=True)
         ),
-        vol.Optional(CONF_NOTIFY, default=defaults.get(CONF_NOTIFY, [])): SelectSelector(
+        vol.Optional(CONF_NOTIFY): SelectSelector(
             SelectSelectorConfig(options=notify_services, multiple=True, custom_value=True)
         ),
     }
@@ -63,7 +62,11 @@ class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
             if account is None or account.domain != ROHLIK_DOMAIN:
                 errors[CONF_ROHLIK_ENTRY_ID] = "account_not_found"
             else:
-                options = {k: v for k, v in user_input.items() if k != CONF_ROHLIK_ENTRY_ID}
+                options = {
+                    CONF_DEVICES: [],
+                    CONF_NOTIFY: [],
+                    **{k: v for k, v in user_input.items() if k != CONF_ROHLIK_ENTRY_ID},
+                }
                 return self.async_create_entry(
                     title="Rohlík Barcode",
                     data={
@@ -77,7 +80,7 @@ class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Required(
                 CONF_ROHLIK_ENTRY_ID, default=accounts[0].entry_id
             ): ConfigEntrySelector(ConfigEntrySelectorConfig(integration=ROHLIK_DOMAIN)),
-            **_options_schema(self.hass, {}),
+            **_options_schema(self.hass),
         }
         return self.async_show_form(step_id="user", data_schema=vol.Schema(schema), errors=errors)
 
@@ -94,8 +97,10 @@ class RohlikBarcodeOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the options."""
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            return self.async_create_entry(data={CONF_DEVICES: [], CONF_NOTIFY: [], **user_input})
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(_options_schema(self.hass, dict(self.config_entry.options))),
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(_options_schema(self.hass)), self.config_entry.options
+            ),
         )

@@ -6,7 +6,8 @@ Works with every shop of the [Rohlík.cz integration](https://github.com/dvejsad
 
 ## Requirements
 
-- The [Rohlík.cz integration](https://github.com/dvejsada/HA-RohlikCZ), installed and set up first.
+- Home Assistant 2025.3 or newer.
+- The [Rohlík.cz integration](https://github.com/dvejsada/HA-RohlikCZ) 1.3.0 or newer, installed and set up first.
 - A scanner: the [ESPHome barcode scanner](../README.md) in this repository, or anything that calls the `rohlik_barcode.process_barcode` action.
 - Optional: the Home Assistant Companion app on your phone, to teach unknown products.
 
@@ -17,16 +18,16 @@ Copy `custom_components/rohlik_barcode` into the `custom_components` folder of y
 - **Rohlík account**: products go to this account's cart, in its shop.
 - **Look up unknown barcodes on Open Food Facts**: sends only the barcode of an unknown product to [Open Food Facts](https://world.openfoodfacts.org), to suggest matching products. Turn it off to never contact it.
 - **Scanners**: the ESPHome scanners to accept scans from; empty accepts all.
-- **Ask about unknown products via**: notify actions such as `mobile_app_your_phone`.
+- **Ask about unknown products via**: notify actions such as `mobile_app_your_phone`. Other notify actions (a group, Telegram…) get the question too, but only Companion app phones have the buttons, and only they get the notification removed once it's answered.
 
 ## How it works
 
 Each scan is looked up by barcode **in your account's shop**: Rohlík product numbers differ between shops, and the same number is often a different product in another shop, so a mapping only ever applies to the shop it was made for.
 
 - **Known product**: added to the cart.
-- **Unknown product**: your phone gets a notification with up to two matching products, found by the product's name on Open Food Facts (your favourites first). Tap **1** or **2** to remember it and add it to the cart, or tap **Search** and type a name to look again. Scanning it again before you answer raises the quantity.
+- **Unknown product**: your phone gets a notification with up to two matching products, found by the product's name on Open Food Facts (your favourites first). Tap **1** or **2** to remember it and add it to the cart, or tap **Search** and type a name to look again. The notification then says what happened ("Added to the cart", or "Remembered, not added to the cart"). Scanning it again within 15 minutes, before you answer, raises the quantity.
 
-A notification answered more than 15 minutes after the scan remembers the product without adding it, so a late answer never changes a cart you may already have ordered. Unanswered scans expire after 24 hours.
+A notification answered more than 15 minutes after the scan remembers the product without adding it, so a late answer never changes a cart you may already have ordered. The same goes for a product scanned while **Add to cart** was off: what counts is the switch at the time of the scan. Unanswered scans expire after 24 hours.
 
 The integration starts with a small built-in list of products (Rohlík.cz only, for now). What your household teaches it is stored in Home Assistant and takes priority over the built-in list.
 
@@ -45,10 +46,12 @@ Each scan fires the event `rohlik_barcode_scan` (and the **Scan** entity) with:
 | Field | |
 |---|---|
 | `result` | `added`, `add_failed`, `unknown`, `linked` (taught without adding), `ignored`, `paused`, `invalid` (not a product barcode), `unsupported` (in-store or coupon code) |
-| `reason` | for `add_failed`: `refused` (the shop didn't add it), `account_unavailable` (the Rohlík account is not loaded), `error` |
+| `reason` | for `add_failed`: `refused` (the shop didn't add it: out of stock, not sold, or the request to the shop failed), `account_unavailable` (the Rohlík account is not loaded), `error` |
 | `barcode`, `ean`, `shop` | the scan |
 | `product_id`, `product_name`, `quantity` | when known |
 | `source` | `scan`, `action` or `teaching` |
+
+The **Scan** entity's history is recorded like any other entity's, so it is a log of what your household scanned. Exclude `event.rohlik_barcode_scan` from the [recorder](https://www.home-assistant.io/integrations/recorder/) if you don't want that. Codes that aren't product barcodes (a Wi-Fi QR code, say) are reported without their content.
 
 ### Actions
 

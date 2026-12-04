@@ -5,10 +5,10 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .const import DOMAIN, ISSUE_ACCOUNT_MISSING
 from .database import BarcodeDatabase, load_builtin
 from .manager import BarcodeManager
 from .openfoodfacts import OpenFoodFacts
@@ -30,9 +30,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntry) -> bool:
     """Set up from a config entry. Never waits for the Rohlík account."""
-    builtin = await hass.async_add_executor_job(load_builtin)
-    database = BarcodeDatabase(hass, builtin)
-    await database.async_load()
+    # One database for the domain, kept across reloads, so work still finishing
+    # in an unloading entry and the reloaded entry share the same data.
+    if (database := hass.data.get(DOMAIN)) is None:
+        builtin = await hass.async_add_executor_job(load_builtin)
+        database = BarcodeDatabase(hass, builtin)
+        await database.async_load()
+        hass.data[DOMAIN] = database
 
     manager = BarcodeManager(
         hass, entry, database, RohlikAccount(hass, entry), OpenFoodFacts(hass)
@@ -50,3 +54,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntr
     if unloaded:
         await entry.runtime_data.database.async_flush()
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntry) -> None:
+    """Delete the household data and the repair issue."""
+    ir.async_delete_issue(hass, DOMAIN, ISSUE_ACCOUNT_MISSING)
+    if (database := hass.data.pop(DOMAIN, None)) is None:
+        builtin: dict = {}
+        database = BarcodeDatabase(hass, builtin)
+    await database.async_remove()
