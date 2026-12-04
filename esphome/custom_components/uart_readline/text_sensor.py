@@ -1,19 +1,38 @@
 import esphome.codegen as cg
-import esphome.config_validation as cv
 from esphome.components import text_sensor, uart
-from esphome.const import CONF_ID
+import esphome.config_validation as cv
 
-DEPENDENCIES = ['uart']
+from . import uart_readline_ns
 
-uart_readline_ns = cg.esphome_ns.namespace('uart_readline')
-UartReadlineTextSensor = uart_readline_ns.class_('UartReadlineTextSensor', text_sensor.TextSensor, uart.UARTDevice, cg.Component)
+DEPENDENCIES = ["uart"]
 
-CONFIG_SCHEMA = text_sensor.TEXT_SENSOR_SCHEMA.extend({
-    cv.GenerateID(): cv.declare_id(UartReadlineTextSensor),
-}).extend(uart.UART_DEVICE_SCHEMA).extend(cv.COMPONENT_SCHEMA)
+CONF_IDLE_TIMEOUT = "idle_timeout"
+CONF_MAX_LENGTH = "max_length"
+
+UartReadlineTextSensor = uart_readline_ns.class_(
+    "UartReadlineTextSensor", text_sensor.TextSensor, uart.UARTDevice, cg.Component
+)
+
+CONFIG_SCHEMA = (
+    text_sensor.text_sensor_schema(UartReadlineTextSensor, icon="mdi:barcode-scan")
+    .extend(
+        {
+            # A message is complete once the line has been quiet for this long.
+            cv.Optional(
+                CONF_IDLE_TIMEOUT, default="50ms"
+            ): cv.positive_time_period_milliseconds,
+            # Longer messages are dropped (with a warning) instead of being split.
+            cv.Optional(CONF_MAX_LENGTH, default=1024): cv.int_range(min=16, max=8192),
+        }
+    )
+    .extend(uart.UART_DEVICE_SCHEMA)
+    .extend(cv.COMPONENT_SCHEMA)
+)
+
 
 async def to_code(config):
-    var = cg.new_Pvariable(config[CONF_ID])
+    var = await text_sensor.new_text_sensor(config)
     await cg.register_component(var, config)
-    await text_sensor.register_text_sensor(var, config)
     await uart.register_uart_device(var, config)
+    cg.add(var.set_idle_timeout(config[CONF_IDLE_TIMEOUT]))
+    cg.add(var.set_max_length(config[CONF_MAX_LENGTH]))
