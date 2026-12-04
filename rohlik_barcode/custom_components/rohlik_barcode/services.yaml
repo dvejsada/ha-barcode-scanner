@@ -1,0 +1,49 @@
+process_barcode:
+  fields:
+    barcode:
+      required: true
+      example: "8595643813046"
+      selector:
+        text:
+    quantity:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 99
+          mode: box
+
+link:
+  fields:
+    barcode:
+      required: true
+      example: "8595643813046"
+      selector:
+        text:
+    product_id:
+      required: true
+      example: 1462148
+      selector:
+        number:
+          min: 1
+          mode: box
+    add_to_cart:
+      default: false
+      selector:
+        boolean:
+
+block:
+  fields:
+    barcode:
+      required: true
+      example: "8595643813046"
+      selector:
+        text:
+
+unlink:
+  fields:
+    barcode:
+      required: true
+      example: "8595643813046"
+      selector:
+        text:

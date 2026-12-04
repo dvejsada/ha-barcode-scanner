@@ -1,0 +1,130 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Přidává naskenované výrobky do košíku účtu nastaveného v integraci Rohlík.cz.",
+        "data": {
+          "rohlik_entry_id": "Účet Rohlík",
+          "open_food_facts": "Hledat neznámé kódy na Open Food Facts",
+          "devices": "Skenery",
+          "notify": "Na neznámé výrobky se ptát přes"
+        },
+        "data_description": {
+          "rohlik_entry_id": "Výrobky se přidávají do košíku tohoto účtu, v jeho obchodě.",
+          "open_food_facts": "Odesílá jen čárový kód neznámého výrobku, aby mohl navrhnout odpovídající výrobky.",
+          "devices": "Skenery ESPHome, ze kterých přijímat skeny. Prázdné = všechny.",
+          "notify": "Akce notify, např. mobile_app_vas_telefon. Oznámení nabídne odpovídající výrobky a hledání."
+        }
+      }
+    },
+    "abort": {
+      "no_rohlik_account": "Nejprve nastavte integraci Rohlík.cz.",
+      "single_instance_allowed": "Již nastaveno."
+    },
+    "error": {
+      "account_not_found": "Tento účet Rohlík nebyl nalezen."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "open_food_facts": "Hledat neznámé kódy na Open Food Facts",
+          "devices": "Skenery",
+          "notify": "Na neznámé výrobky se ptát přes"
+        }
+      }
+    }
+  },
+  "entity": {
+    "event": {
+      "scan": {
+        "name": "Sken",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "added": "Přidáno",
+              "add_failed": "Nepřidáno",
+              "unknown": "Neznámý výrobek",
+              "linked": "Propojeno",
+              "ignored": "Ignorováno",
+              "paused": "Pozastaveno",
+              "invalid": "Neplatný kód",
+              "unsupported": "Nepodporovaný kód"
+            }
+          }
+        }
+      }
+    },
+    "sensor": {
+      "pending": {
+        "name": "Čekající výrobky"
+      }
+    },
+    "switch": {
+      "add_to_cart": {
+        "name": "Přidávat do košíku"
+      }
+    }
+  },
+  "issues": {
+    "account_missing": {
+      "title": "Účet Rohlík byl odebrán",
+      "description": "Účet Rohlík propojený s Rohlík Barcode už neexistuje, takže naskenované výrobky nelze přidat. Přidejte účet znovu v integraci Rohlík.cz, nebo Rohlík Barcode odeberte a nastavte znovu."
+    }
+  },
+  "services": {
+    "process_barcode": {
+      "name": "Zpracovat kód",
+      "description": "Zpracuje kód, jako by byl naskenován.",
+      "fields": {
+        "barcode": {
+          "name": "Kód",
+          "description": "EAN nebo UPC."
+        },
+        "quantity": {
+          "name": "Množství",
+          "description": "Kolik kusů přidat."
+        }
+      }
+    },
+    "link": {
+      "name": "Propojit kód",
+      "description": "Zapamatuje si, kterému výrobku v obchodě účtu kód odpovídá.",
+      "fields": {
+        "barcode": {
+          "name": "Kód",
+          "description": "EAN nebo UPC."
+        },
+        "product_id": {
+          "name": "ID výrobku",
+          "description": "Číslo v adrese výrobku na webu obchodu."
+        },
+        "add_to_cart": {
+          "name": "Přidat do košíku",
+          "description": "Výrobek rovnou přidat do košíku."
+        }
+      }
+    },
+    "block": {
+      "name": "Ignorovat kód",
+      "description": "Kód bude nadále ignorován, např. pro výrobky, které obchod neprodává.",
+      "fields": {
+        "barcode": {
+          "name": "Kód",
+          "description": "EAN nebo UPC."
+        }
+      }
+    },
+    "unlink": {
+      "name": "Zapomenout kód",
+      "description": "Odstraní propojení nebo ignorování kódu; znovu platí vestavěná databáze.",
+      "fields": {
+        "barcode": {
+          "name": "Kód",
+          "description": "EAN nebo UPC."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+"""Rohlík Barcode: add scanned products to a Rohlík Group cart."""
+
+from __future__ import annotations
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
+
+from .const import DOMAIN
+from .database import BarcodeDatabase, load_builtin
+from .manager import BarcodeManager
+from .openfoodfacts import OpenFoodFacts
+from .rohlik import RohlikAccount
+from .services import async_register_services
+
+PLATFORMS = [Platform.EVENT, Platform.SENSOR, Platform.SWITCH]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+type RohlikBarcodeConfigEntry = ConfigEntry[BarcodeManager]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the actions."""
+    async_register_services(hass)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntry) -> bool:
+    """Set up from a config entry. Never waits for the Rohlík account."""
+    builtin = await hass.async_add_executor_job(load_builtin)
+    database = BarcodeDatabase(hass, builtin)
+    await database.async_load()
+
+    manager = BarcodeManager(
+        hass, entry, database, RohlikAccount(hass, entry), OpenFoodFacts(hass)
+    )
+    entry.runtime_data = manager
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Options are read on use, so changing them needs no reload.
+    await manager.async_start()
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: RohlikBarcodeConfigEntry) -> bool:
+    """Unload a config entry."""
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await entry.runtime_data.database.async_flush()
+    return unloaded

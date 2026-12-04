@@ -2,269 +2,214 @@
 
 A Home Assistant integration that turns a barcode scan into an item in your Rohlík Group cart, with a built-in barcode database that grows as you scan new products.
 
-Status: draft for review. Date: 2026-12-04.
+Status: revised after review, being built as v0.1. Date: 2026-12-04.
 
 ## 1. Goals and non-goals
 
 **Goals**
 
 - Scan a product at home and have it added to the cart of the household's Rohlík Group account, with no hand-written automation.
-- Ship a built-in database that maps barcodes to products, and let users teach it new products by scanning them.
-- Support every shop that HA-RohlikCZ supports (Rohlík.cz, Knuspr.de, Gurkerl.at, Kifli.hu, Sezamo.ro) without ever confusing one shop's products with another's.
-- Report each result (added, unknown, failed) so households can build their own feedback: spoken announcements, a scanner LED, phone notifications.
+- Ship a built-in database that maps barcodes to products, and let the household teach it new products from a phone notification.
+- Support every shop HA-RohlikCZ supports (Rohlík.cz, Knuspr.de, Gurkerl.at, Kifli.hu, Sezamo.ro) without ever confusing one shop's products with another's.
+- Report every result (added, unknown, failed, …) so households can build their own feedback: spoken announcements, a scanner LED.
 
 **Non-goals**
 
-- Other retailers, or a home pantry inventory. The integration is Rohlík Group only.
-- Talking to Rohlík directly. All shop access goes through HA-RohlikCZ (section 4.1).
-- Reading the scanner hardware. Any scanner that fires a Home Assistant event, or any automation that calls the integration's action, is a source (section 6).
+- Other retailers, or a home pantry inventory.
+- Talking to Rohlík directly. All shop access goes through HA-RohlikCZ.
+- Reading scanner hardware. The ESPHome scanner's event and the `process_barcode` action are the inputs.
 
-## 2. Verified facts the design rests on
+## 2. Verified facts
 
-These were checked against the live shops and the current code on 2026-12-04.
+Checked against the live shops and the code on 2026-12-04.
 
-1. **Product IDs belong to one shop.** I looked up the 15 mapped Czech product IDs and 49 IDs from searches for international brands (Nutella, Pfanner, Coca-Cola Zero, Milka, Barilla) in all five shops. Every product has a different ID in each shop, for example Nutella is `1308779` (cz), `13534` (de), `9469` (at), `29773` (hu) and `7424` (ro). Worse, the same number is often a different product elsewhere: Knuspr.de's Nutella `13534` is a Messner Krainer product on Gurkerl.at and mustard on Kifli.hu. Czech IDs (about 700,000 to 1,480,000) did not exist in the other shops, but the other four all use IDs below about 110,000 and collide with each other.
-2. **The EAN is the only identifier shared across shops**, but Rohlík cannot search by it. Searching an EAN returns no results, while searching the product's name finds it. The product detail endpoint (`/api/v1/products/{id}`) has no EAN field.
-3. **Open Food Facts knows most products, but not their Rohlík IDs.** It returned a name for 11 of the 15 mapped EANs. Some names are in English ("Miil | Butter"), so a name from Open Food Facts can suggest a Rohlík product but is not reliable enough to add one unconfirmed.
-4. **HA-RohlikCZ's actions return data.** `rohlikcz.add_to_cart`, `rohlikcz.search_product` and `rohlikcz.get_cart_content` support responses. Each takes a `config_entry_id` naming the Rohlík account.
-5. **`rohlikcz.add_to_cart` does not fail when the shop refuses a product.** It returns `{"added_products": [<ids>]}` and logs a warning, so a refused product shows up only as a missing ID in that list.
-6. **The account's shop is stored in its config entry** as `entry.data["site"]` (`cz`, `de`, `at`, `hu` or `ro`). Entries created before shop selection existed have no key and are Rohlík.cz.
-7. **Search results do not say whether an item is in stock.** The raw search response has `inStock` and `unavailabilityReason`, but `ProductSearchResult` in `rohlik_api` drops them.
+1. **Product IDs belong to one shop.** The 15 mapped Czech IDs and 49 IDs found by searching all five shops for international brands each exist in one shop only. Nutella is `1308779` (cz), `13534` (de), `9469` (at), `29773` (hu), `7424` (ro). The same number is often a different product elsewhere: Knuspr.de's Nutella `13534` is a Messner Krainer product on Gurkerl.at and mustard on Kifli.hu.
+2. **The EAN is the only identifier shared across shops, but Rohlík cannot search by it.** Searching an EAN finds nothing; the product detail endpoint has no EAN.
+3. **Open Food Facts knows most products, not their Rohlík IDs.** It named 11 of the 15 mapped EANs, some only in English ("Miil | Butter").
+4. **HA-RohlikCZ's actions return data.** `rohlikcz.add_to_cart` and `rohlikcz.search_product` support responses and take `config_entry_id` (`custom_components/rohlikcz/services.py:175-232`).
+5. **`rohlikcz.add_to_cart` doesn't fail when the shop refuses a product.** It returns `{"added_products": [<ids>]}` with only the IDs whose request succeeded (`rohlik_api/services/cart.py:62-69`). It does raise when the account is not loaded (`ServiceValidationError`) or the request fails (`HomeAssistantError`).
+6. **The account's shop is `entry.data["site"]`**, missing meaning `cz` (`const.py:19-28`). The reconfigure flow can change it (`config_flow.py:181-217`), so it must be read on every scan.
+7. **HA-RohlikCZ's actions exist only after its first successful refresh** (`__init__.py:79-85`), and an account reloads whenever its options change (`__init__.py:118-125`).
+8. **`rohlikcz.add_to_cart` refreshes the whole account (11 requests) before it returns** (`hub.py:1283`, `rohlik_api/client.py:234-247`).
+9. **ESPHome adds `device_id` to every `esphome.*` event** (Home Assistant `components/esphome/manager.py`), so scans can be filtered by scanner device.
 
-## 3. Architecture
+## 3. Why a separate integration
 
-```
-scanner ──event──▶ Rohlík Barcode ──actions──▶ HA-RohlikCZ ──▶ shop
-                    │   ▲
-                    │   └── Open Food Facts (candidate names only)
-                    ├── built-in database (read-only, ships with releases)
-                    ├── household database (HA storage, writable)
-                    └──▶ result event, sensors, notifications
-```
+Few HA-RohlikCZ users will own a scanner, and the barcode database, teaching flow and their settings would be a large part of HA-RohlikCZ for everyone else. A separate integration also releases database updates on its own schedule. The cost is that it reaches HA-RohlikCZ only through its actions, which section 5.3 handles.
 
-- A separate custom integration in its own repository (HACS expects one integration per repository). Working names: domain `rohlik_barcode`, title "Rohlík Barcode".
-- `manifest.json` lists `rohlikcz` under `dependencies`, so it loads after HA-RohlikCZ.
-- It never imports HA-RohlikCZ's code or `rohlik_api`. It calls HA-RohlikCZ's actions with `hass.services.async_call(..., blocking=True, return_response=True)`. This keeps the two integrations on independent release cycles and avoids two integrations pinning different versions of `rohlik_api`, which Home Assistant cannot install side by side.
-- The one exception is reading `entry.data["site"]` from the HA-RohlikCZ config entry to learn the shop (fact 6). If HA-RohlikCZ later exposes the shop another way, switch to that (section 10).
+- Lives in its own folder for now (`rohlik_barcode/` of the ha-barcode-scanner repository), structured so it can move to its own repository for HACS.
+- `manifest.json` lists `rohlikcz` in `after_dependencies`, not `dependencies`: the integration must load even when the account is not, and report that itself. The README says HA-RohlikCZ must be installed first.
+- It never imports HA-RohlikCZ or `rohlik_api`. It reads only the `site` key of the linked HA-RohlikCZ entry, never the rest (which holds the credentials).
 
-## 4. Data model
+## 4. Data
 
 ### 4.1 Keys
 
-Every mapping is keyed by **(shop, EAN)**, never by EAN alone (fact 1). The shop always comes from the configured Rohlík account, never from the scan or from user input, so a mapping for one shop can never be applied to another.
+Every mapping is keyed by **(shop, EAN)**. The shop always comes from the linked account at the moment of use, never from the scan or from user input.
 
 ### 4.2 Built-in database
 
-A JSON file shipped inside the integration (`custom_components/rohlik_barcode/data/products.json`), replaced on every update and never written at runtime:
+`custom_components/rohlik_barcode/data/products.json`, shipped with each release and never written at runtime:
 
 ```json
 {
   "version": 1,
   "products": [
-    {
-      "ean": "8595643813046",
-      "shops": {
-        "cz": {"id": 1462148, "name": "Miil Máslo 82%"}
-      }
-    }
+    {"ean": "8595643813046", "shops": {"cz": {"id": 1462148, "name": "Miil Máslo 82%"}}}
   ]
 }
 ```
 
-One row per EAN, with one entry per shop that has been mapped. The 15 existing mappings in HA-RohlikCZ's `barcode_to_product_id.json` become the first `cz` entries. The other shops start empty.
-
-The stored `name` is what the shop called the product when it was mapped. It is used for display and for the safety check in section 5.4.
+Seeded with the 15 `cz` mappings from HA-RohlikCZ's `barcode_to_product_id.json`. Contributions are checked when they're submitted (section 9), not at scan time.
 
 ### 4.3 Household database
 
-Stored with Home Assistant's `Store` helper under `.storage/rohlik_barcode`, shared by all entries of the integration:
+`Store` under `.storage/rohlik_barcode`, saved with a short delay:
 
 ```json
 {
-  "version": 1,
-  "mappings": {
-    "cz": {
-      "8595643813046": {
-        "id": 1462148,
-        "name": "Miil Máslo 82%",
-        "source": "notification",
-        "created": "2026-12-04T10:00:00+01:00",
-        "last_used": "2026-12-05T08:12:00+01:00",
-        "uses": 7
-      }
-    }
-  },
-  "blocked": {
-    "cz": ["8594000000000"]
-  }
+  "mappings": {"cz": {"8595643813046": {"id": 1462148, "name": "Miil Máslo 82%", "source": "notification", "created": "…"}}},
+  "blocked": {"cz": ["8594000000000"]},
+  "pending": {"a1b2c3d4": {"shop": "cz", "ean": "…", "quantity": 1, "scanned_at": "…", "candidates": […]}}
 }
 ```
 
-- A household mapping takes priority over the built-in one for the same shop and EAN, so a household can correct a wrong built-in entry.
-- `blocked` lists barcodes the household chose to ignore (for example the barcode on a bag of dog food that Rohlík doesn't sell). Scanning one produces the result `ignored` and no notification.
-- `source` records how the mapping was made: `notification`, `dashboard`, `cart_watch` or `action`.
+- Lookup order: household mapping → household block → built-in. A household can override or block a built-in mapping.
+- No usage counters: they would record purchase habits for no feature.
+- Pending scans are stored, so a restart doesn't orphan notifications already on phones.
 
-### 4.4 Normalising barcodes
+### 4.4 Barcodes
 
-The same product can be scanned in several formats, so every scan is normalised before lookup:
+The scanner sends plain text with no symbology information, so v0.1 accepts only what it can tell apart:
 
-| Scanned | Stored as |
+| Scanned (after removing whitespace and control characters) | Result |
 |---|---|
-| EAN-13 / EAN-8 | as is, after checking the check digit |
-| UPC-A (12 digits) | EAN-13 with a leading `0` |
-| GTIN-14 with leading `0` | the EAN-13 it contains |
-| GS1 DataMatrix / QR with AI `(01)` | the GTIN, converted as above |
-| UPC-E | expanded to UPC-A, then as above |
-| anything else | not a product barcode: checked for a control code (section 7), otherwise result `invalid` |
+| 13 digits, valid check digit | EAN-13 |
+| 12 digits, valid check digit | UPC-A → EAN-13 with a leading `0` |
+| 14 digits starting `0`, valid check digit | GTIN-14 → the EAN-13 it contains |
+| 8 digits, valid check digit | EAN-8 (never UPC-E) |
+| EAN-13 starting `2`, `02`, `04`, `05`, `98`, `99`; EAN-8 starting `0` or `2` | `unsupported` (in-store, coupon or restricted codes) |
+| anything else | `invalid` |
 
-EANs starting with `20` to `29` are in-store codes, often with a price or weight embedded (for example meat and cheese packed by the shop). They are not unique products, so the first version treats them as `invalid` and logs them. See open question 1.
+GS1 element strings, GS1 Digital Link QR codes and UPC-E are left for later.
 
 ## 5. Processing a scan
 
 ### 5.1 Inputs
 
-- **Events.** The config flow asks for the event type (default `esphome.barcode_scanned`, as fired by the ESPHome scanner) and, optionally, a value of the event's `device` field to accept, for households with several scanners. The barcode is read from the event's `barcode` field.
-- **Action.** `rohlik_barcode.process_barcode` with `barcode` and optional `quantity`, so any other source (a phone app, a keyboard-wedge scanner via an automation, a test) can feed the integration.
+- The `esphome.barcode_scanned` event, optionally only from chosen scanner devices (by `device_id`).
+- `rohlik_barcode.process_barcode` with `barcode` and `quantity`, for any other source.
 
-Scans are processed one at a time per config entry (an `asyncio.Lock`), in arrival order. Repeated scans of the same product are intentional ("two packs of butter") and are not deduplicated; the ESPHome scanner already reports each physical scan once.
+Scans go into a queue handled by one worker, in order. Repeated scans of the same product are intentional and not deduplicated. Teaching lookups (section 6) run outside the worker so they don't hold up the next scan.
 
 ### 5.2 Steps
 
-1. Normalise the barcode (section 4.4). Control codes go to section 7.
-2. If the integration is paused (section 8), finish with result `paused`.
-3. Look the EAN up: household mapping, then built-in, then `blocked`.
-4. **Known product:** call `rohlikcz.add_to_cart` with the account, product ID and quantity. The product counts as added only if its ID is in the returned `added_products` (fact 5). Otherwise the result is `add_failed`.
-5. **Unknown product:** result `unknown`, and start the teaching flow (section 6).
-6. Update the household database (`last_used`, `uses`), the sensors, and fire the result event.
+1. Normalise (4.4). `invalid` and `unsupported` finish here.
+2. Read the shop from the linked account (4.1).
+3. Look up (4.3 order). Blocked → `ignored`.
+4. **Known product:** if **Add to cart** is off → `paused`. Otherwise call `rohlikcz.add_to_cart`. Added only if the ID is in `added_products`; otherwise `add_failed` with reason `refused`.
+5. **Unknown product:** `unknown`, and start teaching (section 6), also when paused.
+6. Fire the result.
 
-### 5.3 Result event
+### 5.3 When HA-RohlikCZ is unavailable
 
-One event type, `rohlik_barcode_scan`, with:
+| Situation | Result |
+|---|---|
+| Linked account removed | `add_failed`, reason `account_unavailable`; a Repairs issue asks to reconfigure. If an HA-RohlikCZ entry with the same unique ID appears (removed and re-added), the integration re-links to it and clears the issue. |
+| Account not loaded (starting, reloading, offline at start) or its actions missing | `add_failed`, reason `account_unavailable` |
+| The action raises any other error | `add_failed`, reason `error` |
+
+Nothing is raised out of the event listener, and the integration's own setup never waits for the account.
+
+### 5.4 Results
+
+Bus event `rohlik_barcode_scan` and an event entity **Scan** with the same data:
 
 | Field | Description |
 |---|---|
-| `result` | `added`, `add_failed`, `unknown`, `ignored`, `invalid`, `paused`, `control` |
-| `barcode` | the barcode as scanned |
-| `ean` | the normalised EAN, if any |
-| `shop` | the account's shop code |
-| `product_id`, `product_name` | when known |
-| `quantity` | the quantity requested |
-| `config_entry_id` | this integration's entry |
+| `result` | `added`, `add_failed`, `unknown`, `linked`, `ignored`, `paused`, `invalid`, `unsupported` |
+| `reason` | for `add_failed`: `refused`, `account_unavailable`, `error` |
+| `barcode`, `ean`, `shop` | the scan |
+| `product_id`, `product_name`, `quantity` | when known |
+| `source` | `scan`, `action`, `teaching` |
 
-The integration plays no sounds and speaks nothing itself. The README will include ready-made automations for a spoken announcement and for the scanner's LED.
+`linked` means a product was taught without being added (paused, or answered too late, see 6.3).
 
-### 5.4 Safety check before adding (option, on by default)
+## 6. Teaching a new product
 
-Before adding a product from the **built-in** database, check that the ID still names the same product: fetch the product in the account's shop and compare its name with the stored name. If they don't match (a word-overlap score below a threshold), don't add it; finish with `add_failed`, reason `mismatch`, and treat the scan as unknown so the household can teach the right product.
+### 6.1 Pending scans
 
-This guards against stale built-in entries and against a mistake in the shared database. Household mappings skip the check, since the household confirmed them. It needs a product lookup action in HA-RohlikCZ (section 10), and the result can be cached for a day per product.
+An unknown scan creates a pending scan keyed by (shop, EAN), with a random ID. Scanning the same unknown product again adds to its quantity instead of creating another. Pending scans expire after 24 hours.
 
-## 6. Teaching the integration a new product
+### 6.2 Candidates
 
-When a scan is unknown, the integration records a **pending scan**: `{id, ean, shop, scanned_at, candidates}`. Pending scans expire after 24 hours. Several can be pending at once.
+1. **Open Food Facts** (asked in the config flow, on by default): the product's name in the shop's language (`product_name_cs`, `_de`, `_hu`, `_ro`), falling back to `product_name`, plus brand. Only the EAN is sent, with a User-Agent naming the project. Results are cached in memory (hits for a week, misses for an hour).
+2. **Rohlík search** with `rohlikcz.search_product`: brand + name, then name, then brand. The first query also searches the account's favourites, which rank first. Up to 2 candidates are kept. A search response of `{}` is a failure, `{"search_results": []}` a genuine miss.
+3. The household's own search text (6.3) replaces both.
 
-### 6.1 Finding candidates
+### 6.3 Phone notification
 
-1. **Open Food Facts** (option, on by default): fetch `https://world.openfoodfacts.org/api/v2/product/<ean>.json?fields=product_name,brands,quantity`, with a 5-second timeout and an identifying User-Agent as their API requires. The result is cached per EAN. Only the barcode is sent. Households that don't want to contact a third party can turn this off; they still get options 6.3 and 6.4.
-2. **Rohlík search** with `rohlikcz.search_product` on the account, trying in turn: brand + product name, then product name, then brand. Results are combined without duplicates, up to 3 candidates.
-3. If Open Food Facts doesn't know the EAN, there are no candidates. The household teaches the product with 6.3 or 6.4.
+Sent to the notify actions chosen in the options (any `notify.*` action, including groups), with tag `rohlik_barcode_<id>` so a later update replaces it:
 
-### 6.2 Phone notification (main path)
+> **Unknown product (×2)**
+> 8595643813046 · Open Food Facts: Miil Butter
+> 1. Miil Máslo 82% · 250 g · 54,90 Kč
+> 2. Milko Máslo · 250 g · 49,90 Kč
+>
+> [1] [2] [Search]
 
-If a notification target is configured (one or more `notify.mobile_app_*` actions), send an actionable notification:
+- Buttons are short (`1`, `2`) because long product names are cut off; the details are in the text.
+- **Search** is a text-reply action: the household types a name, the integration searches it and updates the same notification with new candidates. This covers products Open Food Facts doesn't know.
+- Action IDs are `RHB_<pending id>_<choice>`. The choice is a candidate index, checked against the stored candidates, never a product ID taken from the event.
+- Choosing a candidate saves the household mapping and, if **Add to cart** is on and the last scan of it was less than 15 minutes ago, adds the pending quantity to the cart (`added`). Otherwise it links only (`linked`), so a tap hours later doesn't add to a cart that may already be ordered.
+- Resolving a pending scan clears its notification on every target. A tap on a resolved or expired scan does nothing.
+- Notification text is English or Czech, following Home Assistant's language.
 
-> **Unknown product** 8595643813046 (Open Food Facts: Miil Butter)
-> [Miil Máslo 82%] [Milko Máslo] [Ignore]
+### 6.4 Without a phone
 
-- Each button's action ID encodes the pending scan and the choice, e.g. `ROHLIK_BARCODE_<pending id>_<product id>`. Android shows at most 3 buttons, so the notification offers the top two candidates and **Ignore**. The third candidate is on the dashboard (6.4).
-- The integration listens for `mobile_app_notification_action`. Choosing a product saves the household mapping (`source: notification`), adds it to the cart with the original quantity, and fires a `rohlik_barcode_scan` event with result `added`. **Ignore** adds the EAN to `blocked`.
-- With no candidates, the notification says so and points to options 6.3 and 6.4.
+- **Pending products** sensor: state is the number of pending scans; attributes list them with candidates (excluded from the recorder).
+- `rohlik_barcode.link` (`barcode`, `product_id`, `add_to_cart`): saves a household mapping, e.g. with the product ID from the Rohlík website URL. Resolves a matching pending scan.
+- `rohlik_barcode.block` and `rohlik_barcode.unlink` (`barcode`): block a barcode, or remove a household mapping or block.
 
-### 6.3 Cart watch (option)
+## 7. Entities
 
-For products that search can't find: after an unknown scan, the notification also says "or add it in the Rohlík app within 5 minutes". The integration takes a snapshot of the cart with `rohlikcz.get_cart_content`, then checks it every 20 seconds for 5 minutes.
+One device, "Rohlík Barcode":
 
-- If exactly one new product appears, it sends a confirmation notification: "Link 8595643813046 to Miil Máslo 82%? [Yes] [No]". It never links without that confirmation, because the household may add something unrelated in the same window.
-- If several new products appear, it lists up to 3 as choices.
-- Quantity changes to products already in the cart are ignored.
+- **Scan** event entity, event types as in 5.4.
+- **Pending products** sensor.
+- **Add to cart** switch, restored across restarts. When off, known products are not added (`paused`); teaching still works and links without adding.
 
-Polling costs one request every 20 seconds only while a pending scan is being watched.
+## 8. Configuration
 
-### 6.4 Dashboard and actions (always available)
+One config entry (`single_config_entry`).
 
-- Sensor **Pending products** (section 8) lists pending scans and their candidates in its attributes.
-- `rohlik_barcode.link` with `ean` and `product_id` (and optionally `add_to_cart`) saves a household mapping. With the product ID copied from the Rohlík website URL, this is the fallback that always works.
-- `rohlik_barcode.unlink` removes a household mapping or unblocks an EAN.
+- **Config flow:** HA-RohlikCZ account (aborts if none exists), Open Food Facts lookups, scanner devices (optional, ESPHome devices), notify actions (optional).
+- **Options flow:** scanner devices, notify actions, Open Food Facts lookups.
 
-## 7. Control barcodes
+## 9. Built-in database maintenance
 
-QR codes the household prints and keeps next to the scanner. The scanner reads them like any other code.
+- Contributions arrive as pull requests to `data/products.json`. Exporting a household's mappings is manual: copy them from the Store or the Pending sensor's history. A public pull request reveals what a household buys, which the README says.
+- A test validates the file: check digits, integer IDs, known shop codes, no duplicate EANs.
+- Later: CI checks each contributed (shop, ID) against the shop's product cards and its name against the EAN's Open Food Facts name.
 
-| Code | Effect |
-|---|---|
-| `RHB:QTY:<n>` | the next product scanned is added `n` times |
-| `RHB:UNDO` | remove the last product this integration added, with the cart item ID from `get_cart_content` |
-| `RHB:PAUSE` / `RHB:RESUME` | same as the switch in section 8 |
+## 10. Changes wanted in HA-RohlikCZ
 
-`RHB:UNDO` needs a "remove from cart" action in HA-RohlikCZ, which `rohlik_api` already supports (`cart.delete_item`). This table is a later milestone (section 12).
-
-## 8. Entities
-
-Per config entry, on one device "Rohlík Barcode (<account>)":
-
-- **Last scan** sensor: state is the product name, or the barcode if unknown. Attributes: `result`, `ean`, `product_id`, `time`.
-- **Pending products** sensor: state is the number of pending scans; attributes list them with candidates.
-- **Adding to cart** switch: when off, scans are processed but nothing is added (result `paused`). Useful when scanning products to teach them without buying them.
-
-## 9. Configuration
-
-**Config flow**
-
-1. Rohlík account: a selector over loaded `rohlikcz` config entries. The shop is read from it and shown, not asked.
-2. Scan event type (default `esphome.barcode_scanned`) and optional device filter.
-3. Notification targets for teaching (optional, multi-select of `notify` actions).
-
-**Options flow**: Open Food Facts lookups (on), safety check (on), cart watch (off), default quantity (1).
-
-More than one entry is allowed, for example two accounts in different shops with different scanners.
-
-## 10. Changes needed in HA-RohlikCZ
-
-| Change | Needed for | Required? |
+| Change | Why | Priority |
 |---|---|---|
-| Action that returns one product's details in the account's shop: name, in stock, unavailability reason | Safety check (5.4), out-of-stock result | Recommended |
-| `add_to_cart` reports refused products explicitly, with a reason, instead of only omitting them | Clear `add_failed` reasons | Recommended |
-| Expose `inStock` in search results | Showing stock in teaching candidates | Nice to have |
-| Action that removes a cart item | `RHB:UNDO` | Later |
-| Action that returns products bought before, with counts | Ranking candidates by purchase history | Later |
-| Expose the account's shop through a supported interface | Replacing the read of `entry.data["site"]` | Nice to have |
+| `add_to_cart` returns right after adding and refreshes in the background (debounced), not with 11 requests first | Every scan waits for the full refresh (fact 8); a burst of scans risks rate limits | Required for good behaviour, not for correctness |
+| `add_to_cart` reports refused products with a reason | Clearer `add_failed` | Later |
+| Product cards action (name, in stock) built on `products.get_cards` | Stock in candidates, out-of-stock result | Later |
+| Cart quantity update | Undo one scan | Later |
+| Products bought before | Better candidate ranking than favourites | Later |
 
-The integration's first version works without any of these. It reports `add_failed` without a reason and skips the safety check if the product action is missing.
+## 11. Milestones
 
-## 11. Built-in database maintenance
+1. **v0.1 (this build):** sections 4–8.
+2. **Later:** HA-RohlikCZ changes above, GS1 and Digital Link barcodes, control barcodes (quantity, undo with a quantity update), CI checks of contributions, more notification languages.
 
-- The file lives in the integration's repository at `custom_components/rohlik_barcode/data/products.json`.
-- `rohlik_barcode.export_mappings` returns the household's mappings for one shop in the built-in file's format, so a household can submit them to the repository (an issue form or a pull request). Exporting is a deliberate action; nothing is sent automatically, because a household's mappings show what it buys.
-- A CI check validates the file: check digits, integer IDs, known shop codes, no duplicate EANs, sorted order.
-- A scheduled CI job (optional) re-checks every built-in entry against the shop's product endpoint and opens an issue for IDs that now return 404 or a different name.
+Dropped after review: a safety check at scan time (it compared a stored name with itself; integrity belongs at contribution time), cart watch (replaced by the Search reply), multiple entries, usage counters, the export action.
 
-## 12. Milestones
+## 12. Testing
 
-1. **v0.1**: config flow, event and action input, barcode normalisation, built-in and household databases, adding to cart with the `added_products` check, result event, sensors, switch, `link` / `unlink` / `export_mappings`, built-in database seeded with the 15 `cz` products.
-2. **v0.2**: teaching by phone notification with Open Food Facts and Rohlík search; Pending products sensor.
-3. **v0.3**: safety check and out-of-stock reporting (with the HA-RohlikCZ product action).
-4. **v0.4**: cart watch, control barcodes (with the HA-RohlikCZ remove action).
-
-## 13. Testing
-
-- Unit tests for barcode normalisation, lookup priority, control codes and the cart diff, with no Home Assistant.
-- Integration tests with `pytest-homeassistant-custom-component`, with HA-RohlikCZ's actions replaced by mocks: added, refused, unknown, teaching by notification, expiry of pending scans, two entries in different shops.
-- The CI check of the built-in database (section 11).
-
-## 14. Open questions
-
-1. **In-store barcodes (prefix 20–29).** Rohlík's own fresh products may carry these, with the price or weight embedded. Mapping the product part of the code (without price and check digit) would work if Rohlík's codes follow the usual layout. This needs real labels to check.
-2. **Cart watch confirmation.** Always ask before linking (as designed), or link automatically when exactly one product was added in the window?
-3. **Quantity for weighed products.** Rohlík sells some products by weight; what quantity does one scan add?
-4. **Naming.** `rohlik_barcode` / "Rohlík Barcode", or something shorter?
-5. **Sharing the built-in database across shops.** Should a household mapping in `de` prompt the user to export it, or should exporting stay entirely manual?
+- Unit tests for barcode normalisation and the built-in file.
+- Integration tests with `pytest-homeassistant-custom-component`, with HA-RohlikCZ's actions mocked: added, refused, account unavailable, paused, blocked, unknown → notification → choice → added / linked, Search reply, quantity merge, expiry, restart with pending scans, config and options flow.

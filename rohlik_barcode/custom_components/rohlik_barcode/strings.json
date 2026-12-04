@@ -1,0 +1,130 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Adds scanned products to the cart of a Rohlík account set up in the Rohlík.cz integration.",
+        "data": {
+          "rohlik_entry_id": "Rohlík account",
+          "open_food_facts": "Look up unknown barcodes on Open Food Facts",
+          "devices": "Scanners",
+          "notify": "Ask about unknown products via"
+        },
+        "data_description": {
+          "rohlik_entry_id": "Products are added to this account's cart, in its shop.",
+          "open_food_facts": "Sends only the barcode of an unknown product, to suggest matching products.",
+          "devices": "ESPHome scanners to accept scans from. Leave empty to accept all.",
+          "notify": "Notify actions, e.g. mobile_app_your_phone. The notification offers matching products and a search."
+        }
+      }
+    },
+    "abort": {
+      "no_rohlik_account": "Set up the Rohlík.cz integration first.",
+      "single_instance_allowed": "Already configured."
+    },
+    "error": {
+      "account_not_found": "This Rohlík account was not found."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "open_food_facts": "Look up unknown barcodes on Open Food Facts",
+          "devices": "Scanners",
+          "notify": "Ask about unknown products via"
+        }
+      }
+    }
+  },
+  "entity": {
+    "event": {
+      "scan": {
+        "name": "Scan",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "added": "Added",
+              "add_failed": "Not added",
+              "unknown": "Unknown product",
+              "linked": "Linked",
+              "ignored": "Ignored",
+              "paused": "Paused",
+              "invalid": "Not a barcode",
+              "unsupported": "Unsupported barcode"
+            }
+          }
+        }
+      }
+    },
+    "sensor": {
+      "pending": {
+        "name": "Pending products"
+      }
+    },
+    "switch": {
+      "add_to_cart": {
+        "name": "Add to cart"
+      }
+    }
+  },
+  "issues": {
+    "account_missing": {
+      "title": "Rohlík account removed",
+      "description": "The Rohlík account linked to Rohlík Barcode no longer exists, so scanned products cannot be added. Add the account again in the Rohlík.cz integration, or remove and set up Rohlík Barcode again."
+    }
+  },
+  "services": {
+    "process_barcode": {
+      "name": "Process barcode",
+      "description": "Handles a barcode as if it was scanned.",
+      "fields": {
+        "barcode": {
+          "name": "Barcode",
+          "description": "EAN or UPC."
+        },
+        "quantity": {
+          "name": "Quantity",
+          "description": "How many to add."
+        }
+      }
+    },
+    "link": {
+      "name": "Link barcode",
+      "description": "Remembers which Rohlík product a barcode is, in the account's shop.",
+      "fields": {
+        "barcode": {
+          "name": "Barcode",
+          "description": "EAN or UPC."
+        },
+        "product_id": {
+          "name": "Product ID",
+          "description": "The number in the product's address on the shop's website."
+        },
+        "add_to_cart": {
+          "name": "Add to cart",
+          "description": "Also add the product to the cart now."
+        }
+      }
+    },
+    "block": {
+      "name": "Ignore barcode",
+      "description": "Ignores a barcode from now on, for products the shop doesn't sell.",
+      "fields": {
+        "barcode": {
+          "name": "Barcode",
+          "description": "EAN or UPC."
+        }
+      }
+    },
+    "unlink": {
+      "name": "Forget barcode",
+      "description": "Removes the household's link or block for a barcode; the built-in database applies again.",
+      "fields": {
+        "barcode": {
+          "name": "Barcode",
+          "description": "EAN or UPC."
+        }
+      }
+    }
+  }
+}

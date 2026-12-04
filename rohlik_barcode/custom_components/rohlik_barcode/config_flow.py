@@ -1,0 +1,101 @@
+"""Config and options flows for Rohlík Barcode."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.selector import (
+    BooleanSelector,
+    ConfigEntrySelector,
+    ConfigEntrySelectorConfig,
+    DeviceSelector,
+    DeviceSelectorConfig,
+    SelectSelector,
+    SelectSelectorConfig,
+)
+
+from .const import (
+    CONF_DEVICES,
+    CONF_NOTIFY,
+    CONF_OPEN_FOOD_FACTS,
+    CONF_ROHLIK_ENTRY_ID,
+    CONF_ROHLIK_UNIQUE_ID,
+    DOMAIN,
+    ROHLIK_DOMAIN,
+)
+
+
+def _options_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> dict[vol.Marker, Any]:
+    notify_services = sorted(
+        name for name in hass.services.async_services_for_domain("notify") if name != "send_message"
+    )
+    return {
+        vol.Required(
+            CONF_OPEN_FOOD_FACTS, default=defaults.get(CONF_OPEN_FOOD_FACTS, True)
+        ): BooleanSelector(),
+        vol.Optional(CONF_DEVICES, default=defaults.get(CONF_DEVICES, [])): DeviceSelector(
+            DeviceSelectorConfig(integration="esphome", multiple=True)
+        ),
+        vol.Optional(CONF_NOTIFY, default=defaults.get(CONF_NOTIFY, [])): SelectSelector(
+            SelectSelectorConfig(options=notify_services, multiple=True, custom_value=True)
+        ),
+    }
+
+
+class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Link the integration to a Rohlík account."""
+
+    VERSION = 1
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose the account and the options."""
+        accounts = self.hass.config_entries.async_entries(ROHLIK_DOMAIN)
+        if not accounts:
+            return self.async_abort(reason="no_rohlik_account")
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            account = self.hass.config_entries.async_get_entry(user_input[CONF_ROHLIK_ENTRY_ID])
+            if account is None or account.domain != ROHLIK_DOMAIN:
+                errors[CONF_ROHLIK_ENTRY_ID] = "account_not_found"
+            else:
+                options = {k: v for k, v in user_input.items() if k != CONF_ROHLIK_ENTRY_ID}
+                return self.async_create_entry(
+                    title="Rohlík Barcode",
+                    data={
+                        CONF_ROHLIK_ENTRY_ID: account.entry_id,
+                        CONF_ROHLIK_UNIQUE_ID: account.unique_id,
+                    },
+                    options=options,
+                )
+
+        schema = {
+            vol.Required(
+                CONF_ROHLIK_ENTRY_ID, default=accounts[0].entry_id
+            ): ConfigEntrySelector(ConfigEntrySelectorConfig(integration=ROHLIK_DOMAIN)),
+            **_options_schema(self.hass, {}),
+        }
+        return self.async_show_form(step_id="user", data_schema=vol.Schema(schema), errors=errors)
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the options flow."""
+        return RohlikBarcodeOptionsFlow()
+
+
+class RohlikBarcodeOptionsFlow(OptionsFlow):
+    """Change scanners, notifications and Open Food Facts lookups."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the options."""
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(_options_schema(self.hass, dict(self.config_entry.options))),
+        )

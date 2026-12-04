@@ -8,6 +8,10 @@ ESPHome based barcode scanner for Home Assistant. No soldering or 3D printing re
 3. Make sure `wifi_ssid` and `wifi_password` exist in your ESPHome secrets.
 4. Install. The `uart_readline` component is downloaded from this repository automatically. If you prefer a local copy, copy `esphome/custom_components` into the `esphome` folder of your Home Assistant `config/` folder and switch `external_components` to the commented-out `local` source.
 
+## Adding scans to a Rohlík cart
+
+The [Rohlík Barcode](rohlik_barcode/README.md) integration in this repository adds each scanned product to your Rohlík.cz (or Knuspr.de, Gurkerl.at, Kifli.hu, Sezamo.ro) cart, and asks on your phone about products it doesn't know yet.
+
 ## Usage
 
 Press the button on the Atom (or the **Test Manual Scan** button in Home Assistant). The scanner reads for up to 3 seconds (`scan_timeout` in `substitutions`) and stops as soon as a code is read.

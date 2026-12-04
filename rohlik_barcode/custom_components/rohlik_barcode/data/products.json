@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "products": [
+    {"ean": "8594003963759", "shops": {"cz": {"id": 1418917, "name": "Matylda BIO Tvarohový dezert jahoda"}}},
+    {"ean": "8594003969171", "shops": {"cz": {"id": 1411232, "name": "Matylda BIO Tvarohový dezert bílý"}}},
+    {"ean": "8594017361190", "shops": {"cz": {"id": 1327951, "name": "Sláma Lahůdková paštika"}}},
+    {"ean": "8594032851300", "shops": {"cz": {"id": 1394444, "name": "Schubert Podestýlková vejce čerstvá M"}}},
+    {"ean": "8594193711031", "shops": {"cz": {"id": 1376623, "name": "Bujónka Kuřecí"}}},
+    {"ean": "8595241529455", "shops": {"cz": {"id": 1305795, "name": "Franz Josef Kaiser Rajčata sušená v oleji"}}},
+    {"ean": "85955790", "shops": {"cz": {"id": 1287943, "name": "Milko Řecký jogurt 0 % bílý"}}},
+    {"ean": "8595643802705", "shops": {"cz": {"id": 1406918, "name": "Miil Krémový jogurt lesní směs"}}},
+    {"ean": "8595643802729", "shops": {"cz": {"id": 1406933, "name": "Miil Mozzarella 42%"}}},
+    {"ean": "8595643805102", "shops": {"cz": {"id": 1422502, "name": "Pappudia Jablečný džus 100%"}}},
+    {"ean": "8595643805706", "shops": {"cz": {"id": 1418315, "name": "Pappudia Hummus se sušenými rajčaty a panenským olivovým olejem"}}},
+    {"ean": "8595643811257", "shops": {"cz": {"id": 1457737, "name": "Kitchin Okurky ve sladkokyselém kořeněném nálevu 6–9 cm"}}},
+    {"ean": "8595643813046", "shops": {"cz": {"id": 1462148, "name": "Miil Máslo 82%"}}},
+    {"ean": "8595643814814", "shops": {"cz": {"id": 1468393, "name": "Miil Smetanový jogurt bílý, kapsička"}}},
+    {"ean": "90426520", "shops": {"cz": {"id": 1441553, "name": "Pfanner BIO Ginger shot"}}}
+  ]
+}
