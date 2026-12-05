@@ -79,6 +79,26 @@ g++ -std=c++17 -Wall -Wextra -I esphome/custom_components/uart_readline tests/te
 
 The scanner command reference is in the [Atomic QRCode2 Base protocol manual](https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/536/Atomic-QRCode2-Base-Protocol-EN.pdf).
 
+### Troubleshooting
+
+#### The scanner beeps, but no code reaches Home Assistant
+
+The scanner module keeps its own settings, separate from the ESPHome firmware. If it was set to another interface (such as USB) or to its other UART, it reads and beeps but sends nothing to the Atom, and no reply comes back to the commands the firmware sends at boot. Reflashing the Atom does not fix this.
+
+Reset the module by scanning setup codes from the [Atomic QRCode2 Base user guide](https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/536/A133-B_Atomic_QRCode2_Base_Reader_User_Manual-2.5_EN.pdf) (ZBarcode Scanner User Guide v2.5). Scan them in this order. Each one should beep. The number printed under each code in the guide is shown here so you pick the right one.
+
+| Step | Setup code | Printed under the code | Page |
+| ---- | ---------- | ---------------------- | ---- |
+| 1 | Cancel Disable Programming Barcode | `21784200` | 8 |
+| 2 | Restore All Factory Defaults | `327601` | 7 |
+| 3 | Serial Communication | `21424000` | 9 |
+| 4 | Baud rate 115200 | `2141410B` | 10 |
+| 5 | UART Number: UART0 | `21414500` | 12 |
+
+To scan a setup code, press the Atom button (or **Test Manual Scan**) and hold the code in front of the scanner. Then unplug the scanner and plug it back in, and scan a product to check.
+
+If codes still don't arrive, try **UART1** (`21414501`, page 12) instead of step 5.
+
 ## Rohlík Barcode integration
 
 Scan a product at home and it lands in your Rohlík cart. Products the integration doesn't know yet are taught from a phone notification, once, and remembered.
