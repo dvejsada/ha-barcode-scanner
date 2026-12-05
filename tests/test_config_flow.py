@@ -14,6 +14,8 @@ from custom_components.rohlik_barcode.const import (
     CONF_OPEN_FOOD_FACTS,
     CONF_ROHLIK_ENTRY_ID,
     CONF_ROHLIK_UNIQUE_ID,
+    CONF_SHARE_AUTOMATICALLY,
+    CONF_UPDATE_LIST,
     DOMAIN,
 )
 
@@ -44,7 +46,11 @@ async def test_create_entry(hass: HomeAssistant, rohlik: FakeRohlik, phone: list
         CONF_ROHLIK_ENTRY_ID: rohlik.entry.entry_id, CONF_ROHLIK_UNIQUE_ID: "42",
     }
     assert result["options"] == {
-        CONF_OPEN_FOOD_FACTS: False, CONF_DEVICES: [], CONF_NOTIFY: ["mobile_app_phone"],
+        CONF_OPEN_FOOD_FACTS: False,
+        CONF_DEVICES: [],
+        CONF_NOTIFY: ["mobile_app_phone"],
+        CONF_UPDATE_LIST: True,
+        CONF_SHARE_AUTOMATICALLY: False,
     }
     await hass.async_block_till_done()
     entry = hass.config_entries.async_entries(DOMAIN)[0]

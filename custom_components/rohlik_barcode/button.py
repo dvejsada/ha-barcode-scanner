@@ -20,8 +20,8 @@ async def async_setup_entry(
 
 
 class ShareButton(RohlikBarcodeEntity, ButtonEntity):
-    """Prepare a pre-filled GitHub issue with products the household taught."""
+    """Share products the household taught: send the issue, or prepare a link to it."""
 
     async def async_press(self) -> None:
-        """Show a notification with the link and what it shares."""
-        self.manager.async_share_notification()
+        """With a GitHub token, create the issue; without one, show the pre-filled link."""
+        await self.manager.async_share_button()

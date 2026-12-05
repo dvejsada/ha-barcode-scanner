@@ -2,7 +2,9 @@
 
 ## Adding products to the built-in list
 
-Products come in as issues made with the **Add products** form, usually pre-filled by the integration's **Share taught products** button. Three workflows handle them; `scripts/products.py` does the work.
+Products come in as issues made with the **Add products** form, usually pre-filled by the integration's **Share taught products** button, or created by the integration itself with the household's GitHub token (same text as the form; the check adds the `products` label when GitHub dropped it). Three workflows handle them; `scripts/products.py` does the work.
+
+Installations download `products.json` from the default branch daily, so what is merged there reaches them within a day, without a release.
 
 ### Labels
 
@@ -32,6 +34,12 @@ done
 4. **Products accept** checks that the issue is still exactly what was checked (by a hash in the bot's comment), and refuses if the check changed in the last 2 minutes, since you may have read the one before. Then it writes the lines into `products.json` on the branch `products/issue-<n>`, and comments a link to open the pull request with a prepared description. Open it: the tests and validations run on it as on any pull request. Its diff is the real review of what gets in. Merging it closes the issue.
 
 The accept job can write to the repository, so it runs only git and the standard-library script, with no third-party actions or dependencies.
+
+### Issues from people with write access
+
+When the check passes on an issue whose author can write to the repository (admin, maintain or write permission), **Products check** starts **Products accept** right away, with no review and no waiting: such a person could change the list directly anyway. It commits the lines straight to the default branch, starts **Tests** on that commit (a push with the workflow token starts no workflows by itself), comments, and closes the issue. A check that fails, or lines that need a modifier label (conflicts, archived or unconfirmed products), still wait for a maintainer as above.
+
+To review your own issues too, don't make them from an account with write access.
 
 ### Weekly recheck
 

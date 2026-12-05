@@ -16,7 +16,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import STORAGE_KEY, STORAGE_SAVE_DELAY, STORAGE_VERSION
+from .barcode import BarcodeKind, normalize
+from .const import SHOP_DOMAINS, STORAGE_KEY, STORAGE_SAVE_DELAY, STORAGE_VERSION
 
 BUILTIN_PATH = Path(__file__).parent / "data" / "products.json"
 BUILTIN_VERSION = 2
@@ -43,17 +44,41 @@ class Mapping:
     shared: datetime | None
 
 
-def load_builtin(path: Path = BUILTIN_PATH) -> Builtin:
-    """Load the built-in database as {shop: {ean: product id}}. Blocking I/O."""
-    with path.open(encoding="utf-8") as file:
-        data = json.load(file)
-    if data.get("version") != BUILTIN_VERSION:
-        raise ValueError(f"{path.name} is not version {BUILTIN_VERSION}")
+def parse_builtin(data: Any) -> Builtin:
+    """Read the built-in list's JSON as {shop: {ean: product id}}.
+
+    Raise ValueError if it is not a valid list of this version: a downloaded
+    copy is used only if every row is valid.
+    """
+    if not isinstance(data, dict) or data.get("version") != BUILTIN_VERSION:
+        raise ValueError(f"not a version {BUILTIN_VERSION} product list")
+    rows = data.get("products")
+    if not isinstance(rows, list):
+        raise ValueError("no product rows")
     builtin: Builtin = {}
-    for row in data["products"]:
-        for shop, product_id in row["shops"].items():
-            builtin.setdefault(shop, {})[row["ean"]] = int(product_id)
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("ean"), str):
+            raise ValueError("a row without an EAN")
+        ean = row["ean"]
+        code = normalize(ean)
+        if code.kind is not BarcodeKind.EAN or code.ean != ean:
+            raise ValueError(f"{ean!r} is not a normalised product EAN")
+        shops = row.get("shops")
+        if not isinstance(shops, dict) or not shops:
+            raise ValueError(f"{ean}: no shops")
+        for shop, product_id in shops.items():
+            if shop not in SHOP_DOMAINS:
+                raise ValueError(f"{ean}: unknown shop {shop!r}")
+            if not isinstance(product_id, int) or isinstance(product_id, bool) or product_id <= 0:
+                raise ValueError(f"{ean}: product IDs must be positive integers")
+            builtin.setdefault(shop, {})[ean] = product_id
     return builtin
+
+
+def load_builtin(path: Path = BUILTIN_PATH) -> Builtin:
+    """Load the bundled built-in list. Blocking I/O."""
+    with path.open(encoding="utf-8") as file:
+        return parse_builtin(json.load(file))
 
 
 def _migrate_v1(data: dict[str, Any]) -> dict[str, Any]:
@@ -151,6 +176,11 @@ class BarcodeDatabase:
     def builtin(self) -> Builtin:
         """The built-in database."""
         return self._builtin
+
+    @builtin.setter
+    def builtin(self, value: Builtin) -> None:
+        """Replace the built-in database with a newer copy."""
+        self._builtin = value
 
     @property
     def adding_enabled(self) -> bool:

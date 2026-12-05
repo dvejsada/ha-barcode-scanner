@@ -126,6 +126,8 @@ Restart Home Assistant. Then add **Rohlík Barcode** under **Settings → Device
 - **Look up unknown barcodes on Open Food Facts**: sends only the barcode of an unknown product to [Open Food Facts](https://world.openfoodfacts.org), to suggest matching products. Turn it off to never contact it.
 - **Scanners**: the ESPHome scanners to accept scans from; empty accepts all.
 - **Ask about unknown products via**: notify actions such as `mobile_app_your_phone`. Other notify actions (a group, Telegram…) get the question too, but nothing after it: only Companion app phones have the buttons, and only there is the question replaced by the outcome once it's answered.
+- **Keep the built-in product list current** (on by default): downloads the latest [built-in list](#sharing-products) from GitHub once a day, so products others shared arrive without updating the integration. Only the public list is downloaded; nothing is sent, but GitHub sees your home's IP address.
+- **GitHub token for sharing** and **Share taught products automatically**: optional, see [Sharing products](#sharing-products).
 
 ### How it works
 
@@ -136,7 +138,7 @@ Each scan is looked up by barcode **in your account's shop**: Rohlík product nu
 
 A notification answered more than 15 minutes after the scan remembers the product without adding it, so a late answer never changes a cart you may already have ordered. The same goes for a product scanned while **Add to cart** was off: what counts is the switch at the time of the scan. Unanswered scans expire after 24 hours.
 
-The integration starts with a small built-in list of products (Rohlík.cz only, for now). What your household teaches it is stored in Home Assistant and takes priority over the built-in list. It is kept when you remove the integration; to use another Rohlík account, choose **Reconfigure** on the integration instead. Products taught for one shop don't carry over to another.
+The integration starts with a built-in list of products (Rohlík.cz only, for now), kept current from GitHub daily. What your household teaches it is stored in Home Assistant and takes priority over the built-in list. It is kept when you remove the integration; to use another Rohlík account, choose **Reconfigure** on the integration instead. Products taught for one shop don't carry over to another.
 
 Only barcodes and product numbers are stored. To show product names, the integration asks the shop's public product page for a product's name when it doesn't know it yet, and again after 30 days. That request sends only the product number, without your account or cookies, but from your home's IP address.
 
@@ -225,12 +227,27 @@ automation:
 
 ### Sharing products
 
-Products your household teaches can be added to the built-in list, so everyone gets them:
+Products your household teaches can be added to the built-in list, so everyone gets them. Three ways, from most to least manual:
+
+**With a link** (no setup):
 
 1. Press **Share taught products** (on the Rohlík Barcode device). A notification lists the products to share and a link.
 2. Open the link in a browser. It opens a GitHub issue with one line per product, `<shop> <barcode> <product number>`, already filled in. Only these go into it: no names, account or Home Assistant data. Delete any line you don't want to share, or that is a substitute rather than the exact product, and send it from your GitHub account. **The issue is public**, so anyone can see which products you shared.
-3. A bot checks that each product number exists in its shop and comments with the product names and links.
-4. A maintainer accepts it, and the products ship in the next release.
+
+**With a GitHub token**: set **GitHub token for sharing** in the options of Rohlík Barcode. **Share taught products** then creates the issue itself, under your GitHub account, and a notification links to it. Nothing else changes: the issue holds the same lines and is just as public, so press the button only when every product you taught is exactly the product, not a substitute.
+
+**Automatically**: also turn on **Share taught products automatically**. Ten minutes after a product is taught (later ones restart the wait, so products taught together share one issue), the integration creates the issue for you, and confirms for you that each product is exactly the one scanned. Products are marked shared only once GitHub created the issue; a failed share shows a notification and is tried again with the next product taught, or the next day.
+
+The token is stored in Home Assistant like other integration settings. Create it on GitHub under **Settings → Developer settings → Personal access tokens**:
+
+- If you can write to this repository: a **fine-grained** token for `dvejsada/ha-barcode-scanner` only, with **Issues: Read and write**.
+- Everyone else: GitHub's fine-grained tokens can't create issues in other people's repositories, so it takes a **classic** token with the `public_repo` scope. That scope allows much more than issues (changes to all your public repositories), so prefer the link if that's too much.
+
+What happens after the issue is sent:
+
+1. A bot checks that each product number exists in its shop and comments with the product names and links.
+2. A maintainer reviews it and accepts it. Issues from people who can write to the repository are accepted as soon as the check passes.
+3. The products go into the built-in list. Installations that keep the list current get them within a day; the others with the next release.
 
 Products whose barcode the built-in list maps to another product are left out, because a household often maps a barcode to a substitute on purpose; the `rohlik_barcode.share` action can include them. Each press gives the next products, in a notification of its own; products already shared aren't offered again for 60 days (`include_shared` on the action offers them again).
 

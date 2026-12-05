@@ -245,3 +245,20 @@ def test_apply_waits_for_the_check_to_settle(tmp_path: Any, monkeypatch: pytest.
     """A check that changed moments ago may not be what the maintainer read."""
     assert _apply_now(tmp_path, monkeypatch, "2026-12-04T11:59:00Z") == 3
     assert _apply_now(tmp_path, monkeypatch, "2026-12-04T11:57:00Z") == 0
+
+
+def test_apply_reads_the_issue_from_a_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--event: the issue the workflow fetched, used instead of the triggering event."""
+    checked = ps.parse(body(f"cz {NEW_EAN} 111"), builtin())
+    comment = tmp_path / "checked.md"
+    comment.write_text(ps.render_comment(checked))
+    issue = tmp_path / "issue.json"
+    issue.write_text(json.dumps({"issue": {"number": 5, "labels": [], "body": body(f"cz {NEW_EAN} 112")}}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "missing.json"))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(ps.Path, "write_text", lambda self, text, encoding=None: None)
+    status = ps.main([
+        "apply", "--checked-comment", str(comment), "--pr-body", str(tmp_path / "pr.md"),
+        "--message", str(tmp_path / "m.md"), "--event", str(issue),
+    ])
+    assert status == 3  # read from the file: its lines differ from the checked ones

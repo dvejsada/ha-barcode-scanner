@@ -16,6 +16,9 @@ CONF_ROHLIK_UNIQUE_ID: Final = "rohlik_unique_id"
 CONF_DEVICES: Final = "devices"
 CONF_NOTIFY: Final = "notify"
 CONF_OPEN_FOOD_FACTS: Final = "open_food_facts"
+CONF_UPDATE_LIST: Final = "update_list"
+CONF_GITHUB_TOKEN: Final = "github_token"
+CONF_SHARE_AUTOMATICALLY: Final = "share_automatically"
 
 # HA-RohlikCZ: the config entry key holding the shop; missing means Rohlík.cz.
 ROHLIK_CONF_SITE: Final = "site"
@@ -70,8 +73,9 @@ MAX_REPLY_LENGTH: Final = 100
 # Open Food Facts: product name language for each shop.
 SHOP_LANGUAGE: Final = {"cz": "cs", "de": "de", "at": "de", "hu": "hu", "ro": "ro"}
 OFF_URL: Final = "https://world.openfoodfacts.org/api/v2/product/{ean}.json"
-REPOSITORY_URL: Final = "https://github.com/dvejsada/ha-barcode-scanner"
-USER_AGENT: Final = f"HomeAssistant-RohlikBarcode/0.2 (+{REPOSITORY_URL})"
+REPOSITORY: Final = "dvejsada/ha-barcode-scanner"
+REPOSITORY_URL: Final = f"https://github.com/{REPOSITORY}"
+USER_AGENT: Final = f"HomeAssistant-RohlikBarcode/0.3 (+{REPOSITORY_URL})"
 OFF_USER_AGENT: Final = USER_AGENT
 OFF_TIMEOUT: Final = 5
 OFF_CACHE_HIT: Final = timedelta(days=7)
@@ -107,6 +111,29 @@ SHARE_FIELD: Final = "products"
 SHARE_MAX_LINES: Final = 100
 SHARE_AGAIN_AFTER: Final = timedelta(days=60)
 SHARE_NOTIFICATION_ID: Final = f"{DOMAIN}_share"
+# Sharing with a GitHub token: the integration creates the issue itself.
+GITHUB_API_URL: Final = f"https://api.github.com/repos/{REPOSITORY}"
+GITHUB_TIMEOUT: Final = 30
+SHARE_LABEL: Final = "products"
+# After a product is taught, wait this long so products taught together share one issue.
+SHARE_DELAY: Final = timedelta(minutes=10)
+# Batches sent in one automatic share at most (100 products each).
+SHARE_MAX_BATCHES: Final = 5
+SHARE_CONFIRMATIONS: Final = (
+    "Each barcode is exactly this product (same size and variant), not a substitute.",
+    "I understand this issue is public.",
+)
+
+# The built-in list, kept current from the repository's main branch.
+BUILTIN_URL: Final = (
+    f"https://raw.githubusercontent.com/{REPOSITORY}/main/"
+    "custom_components/rohlik_barcode/data/products.json"
+)
+BUILTIN_STORAGE_KEY: Final = f"{DOMAIN}.builtin"
+BUILTIN_STORAGE_VERSION: Final = 1
+BUILTIN_UPDATE_INTERVAL: Final = timedelta(hours=24)
+BUILTIN_TIMEOUT: Final = 30
+BUILTIN_MAX_BYTES: Final = 5_000_000
 
 # Dispatcher signal: entities refresh when the state of the manager changes.
 SIGNAL_UPDATE: Final = f"{DOMAIN}_update"

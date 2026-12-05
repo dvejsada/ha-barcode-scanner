@@ -7,13 +7,19 @@
           "rohlik_entry_id": "Účet Rohlík",
           "open_food_facts": "Hledat neznámé kódy na Open Food Facts",
           "devices": "Skenery",
-          "notify": "Na neznámé výrobky se ptát přes"
+          "notify": "Na neznámé výrobky se ptát přes",
+          "update_list": "Udržovat vestavěný seznam výrobků aktuální",
+          "github_token": "Token GitHubu pro sdílení",
+          "share_automatically": "Sdílet naučené výrobky automaticky"
         },
         "data_description": {
           "rohlik_entry_id": "Výrobky se přidávají do košíku tohoto účtu, v jeho obchodě.",
           "open_food_facts": "Odesílá jen čárový kód neznámého výrobku, aby mohl navrhnout odpovídající výrobky.",
           "devices": "Skenery ESPHome, ze kterých přijímat skeny. Prázdné = všechny.",
-          "notify": "Akce notify, např. mobile_app_vas_telefon. Oznámení nabídne odpovídající výrobky a hledání."
+          "notify": "Akce notify, např. mobile_app_vas_telefon. Oznámení nabídne odpovídající výrobky a hledání.",
+          "update_list": "Jednou denně stáhne z GitHubu nejnovější seznam, takže výrobky sdílené ostatními dorazí bez aktualizace. Nic se neodesílá.",
+          "github_token": "Nepovinné. S tokenem tlačítko Sdílet naučené výrobky samo založí veřejné hlášení na GitHubu pod vaším účtem, místo aby ukázalo odkaz. Token musí smět zakládat hlášení (issues) v dvejsada/ha-barcode-scanner.",
+          "share_automatically": "Vyžaduje token. Sdílí nové výrobky 10 minut po naučení a za vás potvrdí, že každý je přesně naskenovaný výrobek."
         }
       },
       "reconfigure": {
@@ -30,7 +36,10 @@
       "reconfigure_successful": "Rohlík Barcode teď používá vybraný účet."
     },
     "error": {
-      "account_not_found": "Tento účet Rohlík nebyl nalezen."
+      "account_not_found": "Tento účet Rohlík nebyl nalezen.",
+      "token_required": "Automatické sdílení vyžaduje token GitHubu.",
+      "invalid_token": "GitHub tento token odmítl, nebo nemá přístup k dvejsada/ha-barcode-scanner.",
+      "cannot_connect": "GitHub není dostupný. Zkuste to znovu."
     }
   },
   "options": {
@@ -39,9 +48,25 @@
         "data": {
           "open_food_facts": "Hledat neznámé kódy na Open Food Facts",
           "devices": "Skenery",
-          "notify": "Na neznámé výrobky se ptát přes"
+          "notify": "Na neznámé výrobky se ptát přes",
+          "update_list": "Udržovat vestavěný seznam výrobků aktuální",
+          "github_token": "Token GitHubu pro sdílení",
+          "share_automatically": "Sdílet naučené výrobky automaticky"
+        },
+        "data_description": {
+          "open_food_facts": "Odesílá jen čárový kód neznámého výrobku, aby mohl navrhnout odpovídající výrobky.",
+          "devices": "Skenery ESPHome, ze kterých přijímat skeny. Prázdné = všechny.",
+          "notify": "Akce notify, např. mobile_app_vas_telefon. Oznámení nabídne odpovídající výrobky a hledání.",
+          "update_list": "Jednou denně stáhne z GitHubu nejnovější seznam, takže výrobky sdílené ostatními dorazí bez aktualizace. Nic se neodesílá.",
+          "github_token": "Nepovinné. S tokenem tlačítko Sdílet naučené výrobky samo založí veřejné hlášení na GitHubu pod vaším účtem, místo aby ukázalo odkaz. Token musí smět zakládat hlášení (issues) v dvejsada/ha-barcode-scanner.",
+          "share_automatically": "Vyžaduje token. Sdílí nové výrobky 10 minut po naučení a za vás potvrdí, že každý je přesně naskenovaný výrobek."
         }
       }
+    },
+    "error": {
+      "token_required": "Automatické sdílení vyžaduje token GitHubu.",
+      "invalid_token": "GitHub tento token odmítl, nebo nemá přístup k dvejsada/ha-barcode-scanner.",
+      "cannot_connect": "GitHub není dostupný. Zkuste to znovu."
     }
   },
   "entity": {
@@ -141,7 +166,7 @@
     },
     "share": {
       "name": "Sdílet naučené výrobky",
-      "description": "Připraví odkaz na předvyplněné hlášení na GitHubu, které sdílí výrobky naučené vaší domácností se všemi, do vestavěného seznamu. Odkaz obsahuje jen kódy obchodů, čárové kódy a čísla výrobků; nic se neodešle, dokud hlášení neodešlete.",
+      "description": "Připraví odkaz na předvyplněné hlášení na GitHubu, které sdílí výrobky naučené vaší domácností se všemi, do vestavěného seznamu. Odkaz obsahuje jen kódy obchodů, čárové kódy a čísla výrobků; nic se neodešle, dokud hlášení neodešlete. Tlačítko Sdílet naučené výrobky hlášení odešle samo, je-li nastaven token GitHubu.",
       "fields": {
         "include_conflicts": {
           "name": "Včetně rozporů",
