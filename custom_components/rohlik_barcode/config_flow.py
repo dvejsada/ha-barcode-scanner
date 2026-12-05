@@ -16,17 +16,24 @@ from homeassistant.helpers.selector import (
     DeviceSelectorConfig,
     SelectSelector,
     SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .const import (
     CONF_DEVICES,
+    CONF_GITHUB_TOKEN,
     CONF_NOTIFY,
     CONF_OPEN_FOOD_FACTS,
     CONF_ROHLIK_ENTRY_ID,
     CONF_ROHLIK_UNIQUE_ID,
+    CONF_SHARE_AUTOMATICALLY,
+    CONF_UPDATE_LIST,
     DOMAIN,
     ROHLIK_DOMAIN,
 )
+from .github import GitHubError, async_check_token
 
 
 def _options_schema(hass: HomeAssistant) -> dict[vol.Marker, Any]:
@@ -42,7 +49,34 @@ def _options_schema(hass: HomeAssistant) -> dict[vol.Marker, Any]:
         vol.Optional(CONF_NOTIFY): SelectSelector(
             SelectSelectorConfig(options=notify_services, multiple=True, custom_value=True)
         ),
+        vol.Required(CONF_UPDATE_LIST, default=True): BooleanSelector(),
+        vol.Optional(CONF_GITHUB_TOKEN): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        ),
+        vol.Required(CONF_SHARE_AUTOMATICALLY, default=False): BooleanSelector(),
     }
+
+
+async def _async_clean_options(
+    hass: HomeAssistant, user_input: dict[str, Any], current_token: str | None
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The options to store, and the form's errors.
+
+    A new GitHub token is tried against the repository before it is stored.
+    """
+    options = {CONF_DEVICES: [], CONF_NOTIFY: [], **user_input}
+    token = (options.pop(CONF_GITHUB_TOKEN, None) or "").strip()
+    errors: dict[str, str] = {}
+    if options.get(CONF_SHARE_AUTOMATICALLY) and not token:
+        errors[CONF_SHARE_AUTOMATICALLY] = "token_required"
+    elif token and token != current_token:
+        try:
+            await async_check_token(hass, token)
+        except GitHubError as err:
+            errors[CONF_GITHUB_TOKEN] = "invalid_token" if err.auth else "cannot_connect"
+    if token:
+        options[CONF_GITHUB_TOKEN] = token
+    return options, errors
 
 
 class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -59,14 +93,14 @@ class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             account = self.hass.config_entries.async_get_entry(user_input[CONF_ROHLIK_ENTRY_ID])
+            options, errors = await _async_clean_options(
+                self.hass,
+                {k: v for k, v in user_input.items() if k != CONF_ROHLIK_ENTRY_ID},
+                None,
+            )
             if account is None or account.domain != ROHLIK_DOMAIN:
                 errors[CONF_ROHLIK_ENTRY_ID] = "account_not_found"
-            else:
-                options = {
-                    CONF_DEVICES: [],
-                    CONF_NOTIFY: [],
-                    **{k: v for k, v in user_input.items() if k != CONF_ROHLIK_ENTRY_ID},
-                }
+            elif not errors:
                 return self.async_create_entry(
                     title="Rohlík Barcode",
                     data={
@@ -82,7 +116,11 @@ class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
             ): ConfigEntrySelector(ConfigEntrySelectorConfig(integration=ROHLIK_DOMAIN)),
             **_options_schema(self.hass),
         }
-        return self.async_show_form(step_id="user", data_schema=vol.Schema(schema), errors=errors)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(schema), user_input or {}),
+            errors=errors,
+        )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -125,15 +163,22 @@ class RohlikBarcodeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class RohlikBarcodeOptionsFlow(OptionsFlow):
-    """Change scanners, notifications and Open Food Facts lookups."""
+    """Change scanners, notifications, lookups and sharing."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the options."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data={CONF_DEVICES: [], CONF_NOTIFY: [], **user_input})
+            options, errors = await _async_clean_options(
+                self.hass, user_input, self.config_entry.options.get(CONF_GITHUB_TOKEN)
+            )
+            if not errors:
+                return self.async_create_entry(data=options)
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(_options_schema(self.hass)), self.config_entry.options
+                vol.Schema(_options_schema(self.hass)),
+                user_input if user_input is not None else self.config_entry.options,
             ),
+            errors=errors,
         )

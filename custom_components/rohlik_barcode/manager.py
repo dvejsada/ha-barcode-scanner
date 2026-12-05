@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 import logging
@@ -14,16 +15,20 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .barcode import BarcodeKind, normalize
 from .const import (
     ACTION_PREFIX,
     ADD_WINDOW,
+    BUILTIN_UPDATE_INTERVAL,
     CONF_DEVICES,
+    CONF_GITHUB_TOKEN,
     CONF_NOTIFY,
     CONF_OPEN_FOOD_FACTS,
+    CONF_SHARE_AUTOMATICALLY,
+    CONF_UPDATE_LIST,
     DOMAIN,
     MAX_CANDIDATES,
     MAX_QUANTITY,
@@ -43,6 +48,9 @@ from .const import (
     RESULT_UNKNOWN,
     RESULT_UNSUPPORTED,
     SCANNER_EVENT,
+    SHARE_DELAY,
+    SHARE_LABEL,
+    SHARE_MAX_BATCHES,
     SHARE_NOTIFICATION_ID,
     SHOP_LANGUAGE,
     SIGNAL_UPDATE,
@@ -50,7 +58,9 @@ from .const import (
     SOURCE_SCAN,
     SOURCE_TEACHING,
 )
+from .builtin import BuiltinUpdater
 from .database import BarcodeDatabase
+from .github import GitHubError, async_create_issue
 from .names import ProductNames
 from .openfoodfacts import OpenFoodFacts
 from .rohlik import AccountUnavailable, Candidate, RohlikAccount
@@ -88,6 +98,17 @@ TEXTS = {
             "Nothing new to share: every product your household taught is in the "
             "built-in list, or was shared in the last 60 days."
         ),
+        "share_sent": (
+            "Shared with everyone: {count}, in [issue #{number}]({url}) under your GitHub "
+            "account. A bot checks each product there; once accepted, everyone gets them "
+            "within a day."
+        ),
+        "share_auth_failed": (
+            "GitHub refused the token, so nothing was shared. Check the token in the "
+            "options of Rohlík Barcode: it needs permission to create issues in "
+            "dvejsada/ha-barcode-scanner."
+        ),
+        "share_failed": "Sharing on GitHub failed ({error}). It is tried again later.",
     },
     "cs": {
         "title": "Neznámý výrobek",
@@ -115,6 +136,17 @@ TEXTS = {
             "Není co sdílet: všechny výrobky, které se domácnost naučila, už jsou "
             "ve vestavěném seznamu, nebo byly sdíleny za posledních 60 dní."
         ),
+        "share_sent": (
+            "Sdíleno se všemi: {count}, v [hlášení #{number}]({url}) pod vaším účtem na "
+            "GitHubu. Robot tam každý výrobek zkontroluje; po přijetí je do druhého dne "
+            "dostanou všichni."
+        ),
+        "share_auth_failed": (
+            "GitHub token odmítl, nic se nesdílelo. Zkontrolujte token v možnostech "
+            "Rohlík Barcode: musí smět zakládat hlášení (issues) v "
+            "dvejsada/ha-barcode-scanner."
+        ),
+        "share_failed": "Sdílení na GitHubu se nepovedlo ({error}). Zkusí se to znovu později.",
     },
 }
 
@@ -154,6 +186,7 @@ class BarcodeManager:
         account: RohlikAccount,
         open_food_facts: OpenFoodFacts,
         names: ProductNames,
+        builtin_updater: BuiltinUpdater,
     ) -> None:
         self.hass = hass
         self.entry = entry
@@ -168,6 +201,10 @@ class BarcodeManager:
         # Notifications are sent one at a time, so a question still being sent
         # can't arrive after the outcome that replaces it.
         self._notify_lock = asyncio.Lock()
+        self._builtin_updater = builtin_updater
+        # One share at a time, so two never put the same products in two issues.
+        self._share_lock = asyncio.Lock()
+        self._cancel_share: Callable[[], None] | None = None
 
     @property
     def adding_enabled(self) -> bool:
@@ -191,6 +228,11 @@ class BarcodeManager:
             async_track_time_interval(self.hass, self._async_expire, timedelta(hours=1))
         )
         entry.async_create_task(self.hass, self._async_expire(), f"{DOMAIN}_expire")
+        entry.async_on_unload(
+            async_track_time_interval(self.hass, self._async_daily, BUILTIN_UPDATE_INTERVAL)
+        )
+        entry.async_on_unload(self._cancel_scheduled_share)
+        entry.async_create_background_task(self.hass, self._async_daily(), f"{DOMAIN}_daily")
         # A restart during the first search left no notification: search again.
         for pending_id, item in list(self.database.pending.items()):
             if not item.get("searched"):
@@ -476,6 +518,7 @@ class BarcodeManager:
         self.database.link(shop, ean, product_id, source)
         self.names.remember(shop, product_id, name)
         self._changed()
+        self._schedule_share()
 
         result = ScanResult(
             RESULT_LINKED, ean, source, ean=ean, shop=shop, product_id=product_id,
@@ -548,6 +591,7 @@ class BarcodeManager:
                 return result
 
         self.database.link(shop, ean, product_id, SOURCE_ACTION)
+        self._schedule_share()
         result = ScanResult(RESULT_LINKED, ean, SOURCE_ACTION, ean=ean, shop=shop, product_id=product_id)
         name_task = self._start_name(shop, product_id)
         if add:
@@ -584,8 +628,9 @@ class BarcodeManager:
         include_conflicts: bool = False,
         include_shared: bool = False,
         exclude: list[str] | None = None,
+        mark: bool = True,
     ) -> ShareBatch:
-        """Choose the next taught products to share and mark them shared."""
+        """Choose the next taught products to share and (unless mark=False) mark them shared."""
         now = dt_util.utcnow()
         excluded = {self.ean_or_raise(barcode) for barcode in exclude or []}
         batch = select(
@@ -596,7 +641,7 @@ class BarcodeManager:
             include_shared=include_shared,
             exclude=excluded,
         )
-        if batch.items:
+        if batch.items and mark:
             self.database.mark_shared(batch.items, now)
         return batch
 
@@ -643,6 +688,108 @@ class BarcodeManager:
             self.hass, message, title=texts["share_title"], notification_id=notification_id
         )
         return batch
+
+    async def async_share_button(self) -> None:
+        """The Share button: send the issue with the token if there is one, else show a link."""
+        if self._token():
+            await self.async_share_github(manual=True)
+        else:
+            self.async_share_notification()
+
+    def _token(self) -> str | None:
+        return (self.entry.options.get(CONF_GITHUB_TOKEN) or "").strip() or None
+
+    @property
+    def auto_share(self) -> bool:
+        """Whether taught products are shared on GitHub automatically."""
+        return bool(self._token() and self.entry.options.get(CONF_SHARE_AUTOMATICALLY))
+
+    @callback
+    def _schedule_share(self) -> None:
+        """Share automatically a while after the last product was taught."""
+        if not self.auto_share:
+            return
+        self._cancel_scheduled_share()
+        self._cancel_share = async_call_later(self.hass, SHARE_DELAY, self._on_share_timer)
+
+    @callback
+    def _cancel_scheduled_share(self) -> None:
+        if self._cancel_share is not None:
+            self._cancel_share()
+            self._cancel_share = None
+
+    @callback
+    def _on_share_timer(self, _now: datetime) -> None:
+        self._cancel_share = None
+        self.entry.async_create_background_task(
+            self.hass, self.async_share_github(manual=False), f"{DOMAIN}_share"
+        )
+
+    async def async_share_github(self, *, manual: bool) -> list[int]:
+        """Create issues with the products not shared yet. Return their numbers.
+
+        Products are marked shared only once GitHub created the issue, so a
+        failed share is tried again with the next product taught, or the next day.
+        A press of the button reports in a notification; an automatic share only
+        when it fails.
+        """
+        if (token := self._token()) is None:
+            return []
+        texts = self._texts()
+        created: list[int] = []
+        async with self._share_lock:
+            for _ in range(SHARE_MAX_BATCHES):
+                batch = self.share(mark=False)
+                if not batch.items:
+                    break
+                try:
+                    issue = await async_create_issue(
+                        self.hass, token, batch.title, batch.body, [SHARE_LABEL]
+                    )
+                except GitHubError as err:
+                    _LOGGER.warning("Sharing taught products on GitHub failed: %s", err)
+                    message = (
+                        texts["share_auth_failed"]
+                        if err.auth
+                        else texts["share_failed"].format(error=err)
+                    )
+                    persistent_notification.async_create(
+                        self.hass,
+                        message,
+                        title=texts["share_title"],
+                        notification_id=f"{SHARE_NOTIFICATION_ID}_failed",
+                    )
+                    return created
+                self.database.mark_shared(batch.items, dt_util.utcnow())
+                created.append(issue.number)
+                persistent_notification.async_dismiss(self.hass, f"{SHARE_NOTIFICATION_ID}_failed")
+                if manual:
+                    persistent_notification.async_create(
+                        self.hass,
+                        texts["share_sent"].format(
+                            count=len(batch.items), number=issue.number, url=issue.url
+                        ),
+                        title=texts["share_title"],
+                        notification_id=f"{SHARE_NOTIFICATION_ID}_{issue.number}",
+                    )
+                else:
+                    _LOGGER.info(
+                        "Shared %s taught products in issue #%s", len(batch.items), issue.number
+                    )
+            if manual and not created:
+                persistent_notification.async_create(
+                    self.hass, texts["share_none"], title=texts["share_title"],
+                    notification_id=SHARE_NOTIFICATION_ID,
+                )
+        return created
+
+    async def _async_daily(self, _now: datetime | None = None) -> None:
+        """Download the latest built-in list, and share what an earlier attempt left."""
+        if self.entry.options.get(CONF_UPDATE_LIST, True):
+            if await self._builtin_updater.async_update():
+                self._changed()
+        if self.auto_share:
+            await self.async_share_github(manual=False)
 
     # Notifications
 

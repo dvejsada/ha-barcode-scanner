@@ -237,7 +237,9 @@ async def test_block_resolves_pending(
     assert results[-1]["result"] == "ignored"
 
 
-@pytest.mark.parametrize("options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["mobile_app_phone"]}])
+@pytest.mark.parametrize(
+    "options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["mobile_app_phone"], "update_list": False}]
+)
 async def test_open_food_facts_suggestions(
     hass: HomeAssistant, setup: MockConfigEntry, rohlik: FakeRohlik, phone: list,
     aioclient_mock: AiohttpClientMocker,
@@ -271,7 +273,9 @@ async def test_open_food_facts_suggestions(
     assert aioclient_mock.call_count == 1
 
 
-@pytest.mark.parametrize("options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["mobile_app_phone"]}])
+@pytest.mark.parametrize(
+    "options", [{CONF_OPEN_FOOD_FACTS: True, "notify": ["mobile_app_phone"], "update_list": False}]
+)
 async def test_open_food_facts_down(
     hass: HomeAssistant, setup: MockConfigEntry, rohlik: FakeRohlik, phone: list,
     aioclient_mock: AiohttpClientMocker,

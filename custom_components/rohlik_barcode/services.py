@@ -81,6 +81,9 @@ def async_register_services(hass: HomeAssistant) -> None:
             include_conflicts=call.data[ATTR_INCLUDE_CONFLICTS],
             include_shared=call.data[ATTR_INCLUDE_SHARED],
             exclude=call.data[ATTR_EXCLUDE],
+            # With automatic sharing the integration sends them: only a preview,
+            # so these products aren't held back from it for 60 days.
+            mark=not manager.auto_share,
         )
         return {
             "url": batch.url,

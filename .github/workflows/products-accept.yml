@@ -4,34 +4,73 @@ name: Products accept
 # the accepted lines into products.json on a branch `products/issue-<n>` and
 # comments a link to open the pull request, so all CI runs on it as usual.
 #
+# Started by Products check instead, for a checked issue from someone who can
+# write to the repository: commits the lines to the default branch, starts the
+# tests on it, and closes the issue. Installations download the list daily.
+#
 # This job can write to the repository, so it installs and runs nothing but
 # git and the standard-library script, and uses no third-party actions.
 
 on:
   issues:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: The number of a checked issue from someone with write access
+        required: true
 
 permissions:
+  actions: write  # to start the tests on a commit this job pushes
   contents: write
   issues: write
 
 jobs:
   accept:
     if: >-
-      github.event.label.name == 'accepted'
-      && contains(github.event.issue.labels.*.name, 'products')
-      && github.event.issue.state == 'open'
+      github.event_name == 'workflow_dispatch'
+      || (github.event.label.name == 'accepted'
+        && contains(github.event.issue.labels.*.name, 'products')
+        && github.event.issue.state == 'open')
     # At job level, so skipped runs (other labels) don't join the group, and apart
     # from the check's group: the body is compared with the check's hash anyway.
+    # One group per issue: a shared group would cancel all but one waiting run.
+    # Automatic runs of different issues retry their push instead (see below).
     concurrency:
-      group: products-accept-${{ github.event.issue.number }}
+      group: products-accept-${{ github.event.issue.number || inputs.issue }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      ISSUE: ${{ github.event.issue.number }}
+      ISSUE: ${{ github.event.issue.number || inputs.issue }}
       BASE: ${{ github.event.repository.default_branch }}
+      AUTO: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
+      - name: Get the issue
+        id: issue
+        # The issue as it is now; the script compares it with what was checked.
+        run: |
+          case "$ISSUE" in ''|*[!0-9]*) echo "Not an issue number" >&2; exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" > "$RUNNER_TEMP/issue.json"
+          jq '{issue: .}' "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/event.json"
+          if [ "$AUTO" = true ]; then
+            if ! jq -e '.state == "open" and .pull_request == null
+                and ([.labels[].name] | index("products") != null and index("products-valid") != null)' \
+                "$RUNNER_TEMP/issue.json" >/dev/null; then
+              echo "Issue #$ISSUE is closed, or not a checked Add products issue: nothing to do."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            author=$(jq -r '.user.login' "$RUNNER_TEMP/issue.json")
+            permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$author/permission" --jq '.permission' || echo none)
+            case "$permission" in
+              admin|maintain|write) ;;
+              *) echo "The author can't write to the repository: a maintainer reviews it." >&2; exit 1 ;;
+            esac
+          fi
+
       - name: Check out
+        if: steps.issue.outputs.skip != 'true'
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git init -q repo
@@ -41,6 +80,7 @@ jobs:
           git checkout -q FETCH_HEAD
 
       - name: Get the check
+        if: steps.issue.outputs.skip != 'true'
         id: checked
         # Only the bot's own comment counts: anyone can comment on the issue.
         run: |
@@ -55,13 +95,16 @@ jobs:
           fi
 
       - name: Apply
+        if: steps.issue.outputs.skip != 'true'
         id: apply
         working-directory: repo
+        # A maintainer may have read an older check; an automatic run reads none.
         env:
-          CHECKED_AT: ${{ steps.checked.outputs.at }}
+          CHECKED_AT: ${{ github.event_name == 'issues' && steps.checked.outputs.at || '' }}
         run: |
           set +e
           python3 scripts/products.py apply \
+            --event "$RUNNER_TEMP/event.json" \
             --checked-comment "$RUNNER_TEMP/checked.md" \
             --pr-body "$RUNNER_TEMP/pr-body.md" \
             --message "$RUNNER_TEMP/message.md" \
@@ -76,7 +119,7 @@ jobs:
           exit "$status"
 
       - name: Push the branch
-        if: steps.apply.outputs.applied
+        if: steps.apply.outputs.applied && github.event_name == 'issues'
         working-directory: repo
         run: |
           branch="products/issue-$ISSUE"
@@ -100,3 +143,69 @@ jobs:
             echo "</details>"
           } > "$RUNNER_TEMP/done.md"
           gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -F body=@"$RUNNER_TEMP/done.md" >/dev/null
+
+      - name: Commit to the default branch
+        if: steps.apply.outputs.applied && github.event_name == 'workflow_dispatch'
+        working-directory: repo
+        env:
+          SKIPPED: ${{ steps.apply.outputs.skipped }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          commit() {
+            git add custom_components/rohlik_barcode/data/products.json
+            # Without "Closes": the issue stays open if lines were skipped.
+            { echo "Add products from #$ISSUE"; echo; grep -v '^Closes #' "$RUNNER_TEMP/pr-body.md"; } > "$RUNNER_TEMP/commit.txt"
+            git commit -q -F "$RUNNER_TEMP/commit.txt"
+          }
+          commit
+          # Another accepted issue may have changed products.json meanwhile. A
+          # rebase would conflict on neighbouring rows, so apply the issue again
+          # on top of the new default branch.
+          for try in 1 2 3 4 5; do
+            if git -c http.extraheader="$auth" push -q origin "HEAD:$BASE"; then
+              pushed=1
+              break
+            fi
+            sleep $((try * 5 + RANDOM % 10))
+            git -c http.extraheader="$auth" fetch -q --depth 1 origin "$BASE"
+            git reset -q --hard FETCH_HEAD
+            set +e
+            GITHUB_OUTPUT="$RUNNER_TEMP/retry.out" python3 scripts/products.py apply \
+              --event "$RUNNER_TEMP/event.json" \
+              --checked-comment "$RUNNER_TEMP/checked.md" \
+              --pr-body "$RUNNER_TEMP/pr-body.md" \
+              --message "$RUNNER_TEMP/message.md"
+            status=$?
+            set -e
+            if [ "$status" -eq 3 ]; then
+              # Another run added the same lines meanwhile.
+              gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="These products are already in the built-in list." >/dev/null
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE" -f state=closed -f state_reason=completed >/dev/null
+              exit 0
+            fi
+            [ "$status" -eq 0 ] || exit "$status"
+            SKIPPED=$(sed -n 's/^skipped=//p' "$RUNNER_TEMP/retry.out" | tail -n 1)
+            commit
+          done
+          if [ -z "${pushed:-}" ]; then
+            echo "Could not push to $BASE" >&2
+            exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          # A push with this job's token starts no workflows: start the tests on it.
+          gh workflow run tests.yml --repo "$GITHUB_REPOSITORY" --ref "$BASE" || true
+          {
+            echo "Added to the built-in list in $sha, without review: the issue comes from someone who can write to the repository."
+            echo
+            echo "Installations that keep the list current get these products within a day; the others with the next release."
+            if [ "${SKIPPED:-0}" != 0 ]; then
+              echo
+              echo "$SKIPPED line(s) were not added: they need a maintainer's label (\`include-archived\`, \`replace\` or \`trust-unchecked\`), then \`accepted\`. The issue stays open for them."
+            fi
+          } > "$RUNNER_TEMP/done.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -F body=@"$RUNNER_TEMP/done.md" >/dev/null
+          if [ "${SKIPPED:-0}" = 0 ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE" -f state=closed -f state_reason=completed >/dev/null
+          fi

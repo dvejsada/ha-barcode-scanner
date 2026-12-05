@@ -403,8 +403,9 @@ def apply(data: dict[str, Any], report: Report, labels: set[str]) -> tuple[list[
 # Commands
 
 
-def _event() -> dict[str, Any]:
-    return json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+def _event(path: str | None = None) -> dict[str, Any]:
+    """The event, or a file holding {"issue": ...} fetched by the workflow."""
+    return json.loads(Path(path or os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
 
 
 def _now() -> datetime:
@@ -429,7 +430,7 @@ def command_check(args: argparse.Namespace) -> int:
 
 
 def command_apply(args: argparse.Namespace) -> int:
-    event = _event()
+    event = _event(args.event)
     issue = event["issue"]
     labels = {label["name"] for label in issue.get("labels", [])}
     data = load_builtin()
@@ -520,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
     accept.add_argument("--pr-body", required=True)
     accept.add_argument("--message", required=True)
     accept.add_argument("--checked-at", help="when the check comment last changed (ISO 8601)")
+    accept.add_argument("--event", help='a JSON file {"issue": ...} to use instead of the event')
     accept.set_defaults(func=command_apply)
     recheck = commands.add_parser("recheck")
     recheck.add_argument("--report", required=True)

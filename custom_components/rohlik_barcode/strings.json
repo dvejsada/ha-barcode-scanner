@@ -7,13 +7,19 @@
           "rohlik_entry_id": "Rohlík account",
           "open_food_facts": "Look up unknown barcodes on Open Food Facts",
           "devices": "Scanners",
-          "notify": "Ask about unknown products via"
+          "notify": "Ask about unknown products via",
+          "update_list": "Keep the built-in product list current",
+          "github_token": "GitHub token for sharing",
+          "share_automatically": "Share taught products automatically"
         },
         "data_description": {
           "rohlik_entry_id": "Products are added to this account's cart, in its shop.",
           "open_food_facts": "Sends only the barcode of an unknown product, to suggest matching products.",
           "devices": "ESPHome scanners to accept scans from. Leave empty to accept all.",
-          "notify": "Notify actions, e.g. mobile_app_your_phone. The notification offers matching products and a search."
+          "notify": "Notify actions, e.g. mobile_app_your_phone. The notification offers matching products and a search.",
+          "update_list": "Downloads the latest list from GitHub once a day, so products others shared arrive without an update. Nothing is sent.",
+          "github_token": "Optional. With a token, Share taught products creates the public GitHub issue itself, under your account, instead of showing a link. It needs permission to create issues in dvejsada/ha-barcode-scanner; saving checks only that GitHub accepts the token.",
+          "share_automatically": "Needs the token. Shares products 10 minutes after they are taught. When turned on, it also shares every product taught earlier and not shared yet. It confirms for you that each is exactly the product scanned, so leave it off if you taught substitutes."
         }
       },
       "reconfigure": {
@@ -30,7 +36,10 @@
       "reconfigure_successful": "Rohlík Barcode now uses the chosen account."
     },
     "error": {
-      "account_not_found": "This Rohlík account was not found."
+      "account_not_found": "This Rohlík account was not found.",
+      "token_required": "Sharing automatically needs a GitHub token.",
+      "invalid_token": "GitHub refused this token.",
+      "cannot_connect": "GitHub could not be reached. Try again."
     }
   },
   "options": {
@@ -39,9 +48,25 @@
         "data": {
           "open_food_facts": "Look up unknown barcodes on Open Food Facts",
           "devices": "Scanners",
-          "notify": "Ask about unknown products via"
+          "notify": "Ask about unknown products via",
+          "update_list": "Keep the built-in product list current",
+          "github_token": "GitHub token for sharing",
+          "share_automatically": "Share taught products automatically"
+        },
+        "data_description": {
+          "open_food_facts": "Sends only the barcode of an unknown product, to suggest matching products.",
+          "devices": "ESPHome scanners to accept scans from. Leave empty to accept all.",
+          "notify": "Notify actions, e.g. mobile_app_your_phone. The notification offers matching products and a search.",
+          "update_list": "Downloads the latest list from GitHub once a day, so products others shared arrive without an update. Nothing is sent.",
+          "github_token": "Optional. With a token, Share taught products creates the public GitHub issue itself, under your account, instead of showing a link. It needs permission to create issues in dvejsada/ha-barcode-scanner; saving checks only that GitHub accepts the token.",
+          "share_automatically": "Needs the token. Shares products 10 minutes after they are taught. When turned on, it also shares every product taught earlier and not shared yet. It confirms for you that each is exactly the product scanned, so leave it off if you taught substitutes."
         }
       }
+    },
+    "error": {
+      "token_required": "Sharing automatically needs a GitHub token.",
+      "invalid_token": "GitHub refused this token.",
+      "cannot_connect": "GitHub could not be reached. Try again."
     }
   },
   "entity": {
@@ -141,7 +166,7 @@
     },
     "share": {
       "name": "Share taught products",
-      "description": "Prepares a link to a pre-filled GitHub issue that shares products your household taught with everyone, for the built-in list. Only shop codes, barcodes and product numbers go into the link; nothing is sent until you submit the issue.",
+      "description": "Prepares a link to a pre-filled GitHub issue that shares products your household taught with everyone, for the built-in list. Only shop codes, barcodes and product numbers go into the link; nothing is sent until you submit the issue. The Share taught products button sends the issue itself when a GitHub token is set. With automatic sharing on, it only previews: the products aren't marked shared, so the integration still sends them.",
       "fields": {
         "include_conflicts": {
           "name": "Include conflicts",

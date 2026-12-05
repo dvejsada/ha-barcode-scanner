@@ -16,11 +16,13 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.rohlik_barcode.const import (
+    BUILTIN_URL,
     CONF_DEVICES,
     CONF_NOTIFY,
     CONF_OPEN_FOOD_FACTS,
     CONF_ROHLIK_ENTRY_ID,
     CONF_ROHLIK_UNIQUE_ID,
+    CONF_UPDATE_LIST,
     DOMAIN,
     RESULT_EVENT,
 )
@@ -40,6 +42,8 @@ def shop_product_pages(aioclient_mock: AiohttpClientMocker) -> AiohttpClientMock
         f"https://www.rohlik.cz/api/v1/products/{BUTTER_ID}",
         json={"id": BUTTER_ID, "name": BUTTER_NAME, "archived": False},
     )
+    # The built-in list on GitHub: unchanged, unless a test registers another answer first.
+    aioclient_mock.get(BUILTIN_URL, status=304)
     return aioclient_mock
 
 
@@ -110,7 +114,13 @@ def results(hass: HomeAssistant) -> list[dict[str, Any]]:
 @pytest.fixture
 def options() -> dict[str, Any]:
     """Options of the integration's entry; tests may change them before setup."""
-    return {CONF_OPEN_FOOD_FACTS: False, CONF_DEVICES: [], CONF_NOTIFY: ["mobile_app_phone"]}
+    return {
+        CONF_OPEN_FOOD_FACTS: False,
+        CONF_DEVICES: [],
+        CONF_NOTIFY: ["mobile_app_phone"],
+        # No download from GitHub unless a test mocks it.
+        CONF_UPDATE_LIST: False,
+    }
 
 
 @pytest.fixture
