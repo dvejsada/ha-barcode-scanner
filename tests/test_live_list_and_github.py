@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import json
 from pathlib import Path
 from typing import Any
 
@@ -252,6 +253,7 @@ async def test_automatic_share_after_teaching(
 ) -> None:
     """Products taught close together go into one issue, a while after the last one."""
     _github(aioclient_mock)
+    await hass.async_block_till_done(wait_background_tasks=True)
     rohlik.search_results = lambda q, f: [{"id": 111, "name": "Pencil", "amount": "", "price": ""}]
     await scan(hass, UNKNOWN_EAN)
     pid = phone[-1]["data"]["tag"].removeprefix("rohlik_barcode_")
@@ -335,3 +337,65 @@ def test_issue_body_matches_the_form() -> None:
     )
     for text in SHARE_CONFIRMATIONS:
         assert f"- label: {text}" in form
+
+
+@pytest.mark.parametrize("options", [{CONF_NOTIFY: [], CONF_OPEN_FOOD_FACTS: False}])
+async def test_large_list_is_read_whole(
+    hass: HomeAssistant, rohlik: FakeRohlik, aioclient_mock: AiohttpClientMocker,
+    options: dict[str, Any],
+) -> None:
+    """A list larger than one network chunk is read to the end."""
+    def ean13(body: str) -> str:
+        total = sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body))
+        return body + str((10 - total % 10) % 10)
+
+    rows = [(ean13(f"{400000000000 + n}"), 1000 + n) for n in range(3000)]
+    data = _list(*rows)
+    assert len(json.dumps(data)) > 128 * 1024
+    _remote(aioclient_mock, json=data)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"rohlik_entry_id": rohlik.entry.entry_id, "rohlik_unique_id": "42"},
+        options=options,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(hass.data[DOMAIN].builtin["cz"]) == len(rows)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{CONF_NOTIFY: [], CONF_OPEN_FOOD_FACTS: False, CONF_UPDATE_LIST: False, CONF_GITHUB_TOKEN: TOKEN}],
+)
+async def test_rate_limit_is_not_a_bad_token(
+    hass: HomeAssistant, setup: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.post(ISSUES_URL, status=403, headers={"Retry-After": "60"}, json={})
+    await _link(hass, EANS[0], 111)
+    await _press_share(hass)
+    message = _notifications(hass)[f"{DOMAIN}_share_failed"]["message"]
+    assert "tried again" in message and "refused" not in message
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{CONF_NOTIFY: [], CONF_OPEN_FOOD_FACTS: False, CONF_UPDATE_LIST: False,
+      CONF_GITHUB_TOKEN: TOKEN, CONF_SHARE_AUTOMATICALLY: True}],
+)
+async def test_share_action_only_previews_with_automatic_sharing(
+    hass: HomeAssistant, setup: MockConfigEntry, aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Looking at the link doesn't keep the products from being sent."""
+    _github(aioclient_mock)
+    # Let the share at startup finish (nothing to share then).
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await _link(hass, EANS[0], 111)
+    for _ in range(2):
+        response = await hass.services.async_call(DOMAIN, "share", {}, blocking=True, return_response=True)
+        assert response["count"] == 1
+    freezer.tick(SHARE_DELAY + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(_issues(aioclient_mock)) == 1

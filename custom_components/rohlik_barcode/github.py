@@ -54,6 +54,15 @@ async def _request(
             json=json,
             timeout=aiohttp.ClientTimeout(total=GITHUB_TIMEOUT),
         ) as response:
+            rate_limited = response.status == 429 or (
+                response.status == 403
+                and (
+                    "retry-after" in response.headers
+                    or response.headers.get("x-ratelimit-remaining") == "0"
+                )
+            )
+            if rate_limited:
+                raise GitHubError("GitHub is limiting requests; try again later")
             if response.status in (401, 403, 404):
                 # 404: a token without access to the repository sees it as missing.
                 raise GitHubError(f"GitHub refused the token (HTTP {response.status})", auth=True)

@@ -699,13 +699,15 @@ class BarcodeManager:
     def _token(self) -> str | None:
         return (self.entry.options.get(CONF_GITHUB_TOKEN) or "").strip() or None
 
-    def _auto_share(self) -> bool:
+    @property
+    def auto_share(self) -> bool:
+        """Whether taught products are shared on GitHub automatically."""
         return bool(self._token() and self.entry.options.get(CONF_SHARE_AUTOMATICALLY))
 
     @callback
     def _schedule_share(self) -> None:
         """Share automatically a while after the last product was taught."""
-        if not self._auto_share():
+        if not self.auto_share:
             return
         self._cancel_scheduled_share()
         self._cancel_share = async_call_later(self.hass, SHARE_DELAY, self._on_share_timer)
@@ -786,7 +788,7 @@ class BarcodeManager:
         if self.entry.options.get(CONF_UPDATE_LIST, True):
             if await self._builtin_updater.async_update():
                 self._changed()
-        if self._auto_share():
+        if self.auto_share:
             await self.async_share_github(manual=False)
 
     # Notifications

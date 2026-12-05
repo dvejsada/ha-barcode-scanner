@@ -34,9 +34,10 @@ jobs:
         && github.event.issue.state == 'open')
     # At job level, so skipped runs (other labels) don't join the group, and apart
     # from the check's group: the body is compared with the check's hash anyway.
-    # Automatic runs share one group, so their commits to the default branch queue.
+    # One group per issue: a shared group would cancel all but one waiting run.
+    # Automatic runs of different issues retry their push instead (see below).
     concurrency:
-      group: products-accept-${{ github.event_name == 'workflow_dispatch' && 'auto' || github.event.issue.number }}
+      group: products-accept-${{ github.event.issue.number || inputs.issue }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     env:
@@ -152,18 +153,41 @@ jobs:
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add custom_components/rohlik_barcode/data/products.json
-          # Without "Closes": the issue stays open if lines were skipped.
-          { echo "Add products from #$ISSUE"; echo; grep -v '^Closes #' "$RUNNER_TEMP/pr-body.md"; } > "$RUNNER_TEMP/commit.txt"
-          git commit -q -F "$RUNNER_TEMP/commit.txt"
-          # Someone else may have pushed meanwhile: put the commit on top and try again.
-          for _ in 1 2 3; do
+          commit() {
+            git add custom_components/rohlik_barcode/data/products.json
+            # Without "Closes": the issue stays open if lines were skipped.
+            { echo "Add products from #$ISSUE"; echo; grep -v '^Closes #' "$RUNNER_TEMP/pr-body.md"; } > "$RUNNER_TEMP/commit.txt"
+            git commit -q -F "$RUNNER_TEMP/commit.txt"
+          }
+          commit
+          # Another accepted issue may have changed products.json meanwhile. A
+          # rebase would conflict on neighbouring rows, so apply the issue again
+          # on top of the new default branch.
+          for try in 1 2 3 4 5; do
             if git -c http.extraheader="$auth" push -q origin "HEAD:$BASE"; then
               pushed=1
               break
             fi
-            git -c http.extraheader="$auth" fetch -q origin "$BASE"
-            git rebase -q FETCH_HEAD
+            sleep $((try * 5 + RANDOM % 10))
+            git -c http.extraheader="$auth" fetch -q --depth 1 origin "$BASE"
+            git reset -q --hard FETCH_HEAD
+            set +e
+            GITHUB_OUTPUT="$RUNNER_TEMP/retry.out" python3 scripts/products.py apply \
+              --event "$RUNNER_TEMP/event.json" \
+              --checked-comment "$RUNNER_TEMP/checked.md" \
+              --pr-body "$RUNNER_TEMP/pr-body.md" \
+              --message "$RUNNER_TEMP/message.md"
+            status=$?
+            set -e
+            if [ "$status" -eq 3 ]; then
+              # Another run added the same lines meanwhile.
+              gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="These products are already in the built-in list." >/dev/null
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE" -f state=closed -f state_reason=completed >/dev/null
+              exit 0
+            fi
+            [ "$status" -eq 0 ] || exit "$status"
+            SKIPPED=$(sed -n 's/^skipped=//p' "$RUNNER_TEMP/retry.out" | tail -n 1)
+            commit
           done
           if [ -z "${pushed:-}" ]; then
             echo "Could not push to $BASE" >&2

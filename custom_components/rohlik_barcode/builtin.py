@@ -73,13 +73,18 @@ class BuiltinUpdater:
                 if response.status != 200:
                     _LOGGER.debug("Product list download: HTTP %s", response.status)
                     return False
-                raw = await response.content.read(BUILTIN_MAX_BYTES + 1)
+                # read(n) returns only what has arrived so far: read to the end.
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    raw.extend(chunk)
+                    if len(raw) > BUILTIN_MAX_BYTES:
+                        _LOGGER.warning(
+                            "The downloaded product list is too large; keeping the current one"
+                        )
+                        return False
                 etag = response.headers.get("ETag")
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.debug("Product list download failed: %s", err)
-            return False
-        if len(raw) > BUILTIN_MAX_BYTES:
-            _LOGGER.warning("The downloaded product list is too large; keeping the current one")
             return False
         try:
             data = json.loads(raw)
